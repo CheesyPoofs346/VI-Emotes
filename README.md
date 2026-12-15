@@ -57,6 +57,15 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 
 Custom bindings can be edited in `scripts/.data/vi_emotes.json` (`wheel_key`, `sync_key`, `pad_button`).
 
+## Performance / Lowering Dancing NPCs (Party Mode)
+
+By default, Party Mode (`Y`) recruits up to **500 NPCs** within **500 m**. If you experience FPS drops in crowded areas, you can lower both limits at any time:
+
+- **In-game via VISE Menu**: press **`Insert`** -> **`Extensions & Custom Menus`** -> **`VI Emotes`**, then adjust:
+  - **`Max NPCs`** (cycles `50`–`500` in steps of `+50`; wraps back to `50` after `500`)
+  - **`NPC sync radius`** (cycles `50`–`500 m` in steps of `+50`)
+- **Custom exact values via config file**: close the game and edit `scripts/.data/vi_emotes.json`, setting e.g. `"sync_max": 25` (range `1`–`500`) and `"sync_radius": 30` (range `10`–`500`).
+
 ## Building from Source
 
 Requires **Visual Studio 2022 Build Tools** (MSVC x64) on Windows.

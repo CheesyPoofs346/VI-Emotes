@@ -34,7 +34,13 @@ NPC SYNC (PARTY MODE)
   renderizzati intorno a te (raggio e limite configurabili fino a 500 m / 500 NPC) ballano
   la stessa emote a tempo con te. Se cambi emote cambiano anche loro.
   Se ti fermi o te ne vai continuano a ballare con la musica dov'eravate.
-  Premi Y di nuovo (oppure Menu > Ferma tutto) per lasciarli andare.
+  Premi Y di nuovo (oppure Menu > Stop all) per lasciarli andare.
+
+  PRESTAZIONI (se lagga con troppi NPC):
+  - In gioco: premi Insert > Extensions & Custom Menus > VI Emotes e abbassa "Max NPCs"
+    e "NPC sync radius" (scendono fino a 50).
+  - Valori ancora piu' bassi: chiudi il gioco e modifica scripts\.data\vi_emotes.json,
+    impostando ad es. "sync_max": 25 (da 1 a 500) e "sync_radius": 30 (da 10 a 500).
 
 MENU VISE
   Insert (VISE Menu) > Extensions & Custom Menus > VI Emotes
