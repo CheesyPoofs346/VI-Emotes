@@ -1,4 +1,4 @@
-# SixDance (VI Emotes)
+# VI Emotes
 
 Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1.0.2.1)** running on **VODKA** with **[VISE](https://github.com/letilav0/VISE)**.
 
@@ -17,7 +17,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 
 ## Installation (From Release)
 
-1. Download **`VI-Emotes-v1.0.0.zip`** from the [Releases](https://github.com/skicarver522/SixDance/releases) page.
+1. Download **`VI-Emotes-v1.0.0.zip`** from the [Releases](https://github.com/skicarver522/VI-Emotes/releases) page.
 2. Extract the archive directly into your **VODKA / VISE root folder** so the files land in:
    ```
    plugins/vi-emotes-pose.asi

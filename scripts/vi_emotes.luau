@@ -228,7 +228,7 @@ end
 local function build_pages()
     all_emotes = {}
     pages = {}
-    add_pages("EMOTE", rdr_emotes)
+    add_pages("EMOTES", rdr_emotes)
     if settings.extra_pages then
         for _, list in ipairs({ if has_fn then FN_LIST else nil, if has_list then OLD_LIST else nil }) do
             if type(list) == "table" then
@@ -860,7 +860,7 @@ local function do_play(emote, from_sync: boolean?)
         return
     end
     if not can_emote(ped) then
-        toast("Non puoi fare emote adesso")
+        toast("Cannot emote right now")
         return
     end
     if current and current_posed and (walking or walk_mbr ~= nil) then
@@ -892,7 +892,7 @@ local function do_play(emote, from_sync: boolean?)
             current = nil
             ui.playing = nil
             music_stop()
-            toast("Emote non disponibile: " .. emote.label)
+            toast("Emote unavailable: " .. emote.label)
             return
         end
     end
@@ -949,7 +949,7 @@ local function do_sync()
     end
     local emote = current or last_emote
     if not emote then
-        toast("Fai prima un'emote, poi premi " .. settings.sync_key)
+        toast("Play an emote first, then press " .. settings.sync_key)
         return
     end
     sync_on = true
@@ -961,7 +961,7 @@ local function do_sync()
     end
     sync_emote = emote
     recruit(ped)
-    toast(`NPC sync: {ui.sync_count} persone ballano con te`)
+    toast(`NPC sync: {ui.sync_count} dancing with you`)
 end
 
 local function do_walk(on: boolean)
@@ -999,7 +999,7 @@ local function do_fallback(h: string, clip: string, reason: string?)
             walking = false
             ui.walking = false
             start_scenario(ped, current.hash or DEFAULT_DANCE)
-            toast("Animazione RDR2 non disponibile: ballo GTA")
+            toast("Custom animation unavailable: GTA dance fallback")
         end
         return
     end
@@ -1065,72 +1065,72 @@ local bridge = nil
 local main_page = nil
 
 local function radius_label(): string
-    return `Raggio NPC sync: {settings.sync_radius} m  (premi per +50)`
+    return `NPC sync radius: {settings.sync_radius} m  (press for +50)`
 end
 
 local function max_label(): string
-    return `Persone al massimo: {settings.sync_max}  (premi per +50)`
+    return `Max NPCs: {settings.sync_max}  (press for +50)`
 end
 
 local function volume_label(): string
-    return `Volume musica: {math.floor(settings.music_volume * 100 + 0.5)}%  (premi per +25%)`
+    return `Music volume: {math.floor(settings.music_volume * 100 + 0.5)}%  (press for +25%)`
 end
 
 if MenuBridge then
     local ok, err = pcall(function()
         bridge = MenuBridge.new()
-        main_page = bridge:add_menu("vi_emotes", "VI Emotes", "Ruota delle emote RDR2, musica e NPC sync")
-        main_page:add_action("stop", "Ferma tutto", "Ferma la tua emote, la musica e chi balla con te.", function()
+        main_page = bridge:add_menu("vi_emotes", "VI Emotes", "Emote wheel, music, and NPC sync")
+        main_page:add_action("stop", "Stop all", "Stop your emote, music, and all dancing NPCs.", function()
             enqueue({ kind = "stop", everyone = true })
         end)
-        main_page:add_action("sync", "NPC sync (anche con Y)", "Chi ti sta vicino balla la tua emote, a tempo con te.", function()
+        main_page:add_action("sync", "NPC sync (or press Y)", "Nearby NPCs dance your emote in sync with you.", function()
             enqueue({ kind = "sync" })
         end)
-        main_page:add_toggle("use_pose", "Animazioni RDR2", "Le animazioni vere delle emote (plugin vi-emotes-pose). Spento: balli GTA.", settings.use_pose, function(on)
+        main_page:add_toggle("use_pose", "Custom body animations", "Use retargeted animations (vi-emotes-pose plugin). Off: GTA dances.", settings.use_pose, function(on)
             settings.use_pose = on
             save_settings()
         end)
-        main_page:add_toggle("party_auto", "Si uniscono da soli", "Quando balli, chi ti sta vicino si unisce senza premere Y.", settings.party_auto, function(on)
+        main_page:add_toggle("party_auto", "Auto-join party mode", "Nearby NPCs automatically join when you dance without pressing Y.", settings.party_auto, function(on)
             settings.party_auto = on
             save_settings()
         end)
-        main_page:add_toggle("music", "Musica delle emote", "Intro e loop di ogni emote.", settings.music, function(on)
+        main_page:add_toggle("music", "Emote music", "Play each emote's intro and loop music.", settings.music, function(on)
             settings.music = on
             save_settings()
             if not on then
                 enqueue({ kind = "music_off" })
             end
         end)
-        main_page:add_action("volume", volume_label(), "Da 25% a 200%.", function()
+        main_page:add_action("volume", volume_label(), "From 25% to 200%.", function()
             settings.music_volume = if settings.music_volume >= 2.0 then 0.25 else settings.music_volume + 0.25
             save_settings()
             main_page:set_label("volume", volume_label())
         end)
-        main_page:add_toggle("ui_sounds", "Suoni della ruota", "Tick sulla selezione e suono all'avvio.", settings.ui_sounds, function(on)
+        main_page:add_toggle("ui_sounds", "Wheel UI sounds", "Navigation ticks and activation sound.", settings.ui_sounds, function(on)
             settings.ui_sounds = on
             save_settings()
         end)
-        main_page:add_toggle("slow_wheel", "Rallentatore con la ruota", "Il gioco rallenta mentre la ruota e' aperta.", settings.slow_wheel, function(on)
+        main_page:add_toggle("slow_wheel", "Slow motion on wheel", "Slows down time while the emote wheel is open.", settings.slow_wheel, function(on)
             settings.slow_wheel = on
             save_settings()
         end)
-        main_page:add_toggle("cancel_on_move", "Muoversi ferma l'emote", "A, S, D, SPAZIO fermano l'emote (W cammina nelle emote che lo permettono).", settings.cancel_on_move, function(on)
+        main_page:add_toggle("cancel_on_move", "Movement cancels emote", "A, S, D, SPACE stop the emote (W walks during traversal emotes).", settings.cancel_on_move, function(on)
             settings.cancel_on_move = on
             save_settings()
         end)
-        main_page:add_toggle("extra_pages", "Pagine extra", "Aggiunge in fondo alla ruota i balli GTA e la pagina Fortnite delle versioni precedenti.", settings.extra_pages, function(on)
+        main_page:add_toggle("extra_pages", "Extra wheel pages", "Append GTA scenario dances and legacy pages at the end of the wheel.", settings.extra_pages, function(on)
             settings.extra_pages = on
             save_settings()
             build_pages()
             ui.page = 1
             ui.slot = nil
         end)
-        main_page:add_action("radius", radius_label(), "Da 50 a 500 metri.", function()
+        main_page:add_action("radius", radius_label(), "From 50 to 500 metres.", function()
             settings.sync_radius = if settings.sync_radius >= 500 then 50 else math.min(500, settings.sync_radius + 50)
             save_settings()
             main_page:set_label("radius", radius_label())
         end)
-        main_page:add_action("max", max_label(), "Da 50 a 500 persone.", function()
+        main_page:add_action("max", max_label(), "From 50 to 500 NPCs.", function()
             settings.sync_max = if settings.sync_max >= 500 then 50 else math.min(500, settings.sync_max + 50)
             save_settings()
             main_page:set_label("max", max_label())
@@ -1464,7 +1464,7 @@ vise.on_tick(function(dt: number)
                 walk_asked = false
                 enqueue({ kind = "play", emote = last_emote })
             else
-                toast("Tieni premuto " .. settings.wheel_key .. " per la ruota delle emote")
+                toast("Hold " .. settings.wheel_key .. " to open the emote wheel")
             end
         end
     end
@@ -1704,7 +1704,7 @@ local function draw_wheel(vw: number, vh: number)
     with_font(fonts.small, function()
         local sync = if sync_on then "NPC SYNC ON" else "NPC SYNC"
         text_centered(cx, y0 + size + 22,
-            `1-8 / LEVETTA DX  SCEGLI     ROTELLA / L1-R1 / , .  PAGINA     0 / CERCHIO  ANNULLA     {sync} ({settings.sync_key} / TRIANGOLO)`,
+            `1-8 / RIGHT STICK  SELECT     SCROLL / L1-R1 / , .  PAGE     0 / CIRCLE  CANCEL     {sync} ({settings.sync_key} / TRIANGLE)`,
             0.85, 0.85, 0.9, 0.95)
     end)
 end
@@ -1720,13 +1720,13 @@ vise.ui.on_hud(function()
     with_font(fonts.label, function()
         local lines = {}
         if ui.playing then
-            local note = if ui.music_on then "   + MUSICA" else ""
-            local walk = if ui.walking then "   (CAMMINA)" else ""
+            local note = if ui.music_on then "   + MUSIC" else ""
+            local walk = if ui.walking then "   (WALKING)" else ""
             table.insert(lines, `{string.upper(ui.playing)}{note}{walk}`)
         end
         if ui.sync_count > 0 then
-            local hint = if sync_on then `  ({settings.sync_key} per fermarle)` else ""
-            table.insert(lines, `NPC sync: {ui.sync_count} persone ballano{hint}`)
+            local hint = if sync_on then `  ({settings.sync_key} to stop)` else ""
+            table.insert(lines, `NPC sync: {ui.sync_count} dancing{hint}`)
         end
         if ui.toast_t > 0 and ui.toast ~= "" then
             table.insert(lines, ui.toast)
