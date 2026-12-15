@@ -15,3 +15,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI 1.0.2.1*
 1. Download `VI-Emotes-v1.0.0.zip` below.
 2. Extract it into your VODKA / VISE root directory (`plugins/` and `scripts/`).
 3. Launch the game and hold **`B`** (keyboard) or **`D-Pad Left`** (controller) to open the wheel; press **`Y`** for Party Mode.
+
+### Credits
+- Built on **[VISE](https://github.com/letilav0/VISE)** by `letilav0`.
+- Based on the RDR2 **[Emote Wheel and HUD](https://www.nexusmods.com/reddeadredemption2/mods/11628?tab=files&file_id=34928)** mod on Nexus Mods.

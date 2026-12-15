@@ -63,3 +63,8 @@ LIMITI NOTI
 CAMBIARE I TASTI
   Chiudi il gioco e modifica scripts\.data\vi_emotes.json:
     "wheel_key": "B", "sync_key": "Y", "pad_button": "DPAD_LEFT"
+
+CREDITI
+  - Basata sulla mod RDR2 "Emote Wheel and HUD":
+    https://www.nexusmods.com/reddeadredemption2/mods/11628?tab=files&file_id=34928
+  - Sviluppata su VISE (https://github.com/letilav0/VISE).
