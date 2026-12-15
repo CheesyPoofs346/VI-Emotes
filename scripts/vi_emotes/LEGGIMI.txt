@@ -1,0 +1,65 @@
+VI EMOTES v1.0.0 - mod per VISE (GTA VI 1.0.2.1 su VODKA)
+=========================================================
+
+Ruota delle emote stile Fortnite per GTA VI 1.0.2.1 su VODKA + VISE: 115 emote con le
+loro animazioni reali ritargettate sullo scheletro di GTA VI, musica di intro + loop,
+emote in cui si cammina, fisica dei vestiti sincronizzata, Party Mode (NPC sync fino
+a 500 NPC renderizzati a tempo con te) e supporto completo tastiera/mouse + controller.
+
+COMANDI
+  Tastiera e Mouse
+    B (tieni premuto)     apre la ruota (il gioco rallenta); rilascia B per l'emote evidenziata
+    B (tocco)             ferma l'emote, oppure ripete l'ultima
+    1-8                   scegli lo spicchio (1 = in alto, poi in senso orario)
+    0                     togli la selezione (rilasciando B non succede niente)
+    Rotella mouse / , . / PagSu-PagGiu  pagina precedente / successiva (giu' = avanti, su = indietro)
+    Mouse                 punta lo spicchio, se usi il mouse look di vise-mnk (F2)
+    Y                     NPC sync ON/OFF (Party Mode)
+    W                     nelle emote segnate "W" cammini ballando
+    A / S / D / SPAZIO    fermano l'emote (anche W, nelle emote senza "W")
+
+  Controller (PlayStation DualSense / DualShock / Xbox)
+    Tieni D-pad SINISTRA  apre la ruota; rilascialo per fare l'emote
+    Tocco D-pad SINISTRA  ferma l'emote, oppure ripete l'ultima
+    Levetta destra        punta lo spicchio
+    L1 / R1  (LB / RB)    cambia pagina
+    Cerchio  (B)          annulla
+    Triangolo (Y)         NPC sync ON/OFF (mentre la ruota e' aperta)
+    Levetta sinistra      cammina (emote "W") o ferma l'emote
+
+  I tasti sono scelti per evitare conflitti con VODKA e vise-mnk.
+
+NPC SYNC (PARTY MODE)
+  Premi Y durante (o dopo) un'emote: l'emote riparte da capo e tutti gli NPC umani a piedi
+  renderizzati intorno a te (raggio e limite configurabili fino a 500 m / 500 NPC) ballano
+  la stessa emote a tempo con te. Se cambi emote cambiano anche loro.
+  Se ti fermi o te ne vai continuano a ballare con la musica dov'eravate.
+  Premi Y di nuovo (oppure Menu > Ferma tutto) per lasciarli andare.
+
+MENU VISE
+  Insert (VISE Menu) > Extensions & Custom Menus > VI Emotes
+  Ferma tutto, NPC sync, Animazioni RDR2 on/off, "si uniscono da soli", musica e volume,
+  suoni della ruota, rallentatore, muoversi ferma l'emote, pagine extra, raggio e numero
+  massimo di NPC, piu' l'elenco completo di tutte le 115 emote.
+
+INSTALLAZIONE
+  Estrai l'archivio direttamente nella cartella principale di VODKA/VISE:
+    plugins\vi-emotes-pose.asi           plugin nativo di posa/cloth/expressions
+    scripts\vi_emotes.luau               script principale Luau
+    scripts\lib\vi_emotes_rdr.luau       catalogo delle 115 emote
+    scripts\lib\vi_emotes_list.luau      catalogo scenari GTA (pagine extra / fallback)
+    scripts\vi_emotes\poses\*.vian       animazioni ritargettate (.vian)
+    scripts\vi_emotes\rdr\<id>\         icone, grafica ruota, intro.wav e loop.wav
+    scripts\vi_emotes\ui\                grafica e suoni di riserva della ruota
+
+  Se il plugin .asi non e' presente (o se disattivi "Animazioni RDR2" dal menu), la mod
+  usa automaticamente i balli nativi di GTA VI come fallback.
+
+LIMITI NOTI
+  - Niente oggetti di scena esterni (chitarre, microfoni, ecc. della mod RDR2).
+  - In veicolo, in acqua, in caduta, su scale, in combattimento o se vieni colpito
+    l'emote si interrompe automaticamente.
+
+CAMBIARE I TASTI
+  Chiudi il gioco e modifica scripts\.data\vi_emotes.json:
+    "wheel_key": "B", "sync_key": "Y", "pad_button": "DPAD_LEFT"
