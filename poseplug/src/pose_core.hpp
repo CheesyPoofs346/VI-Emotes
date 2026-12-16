@@ -127,7 +127,7 @@ inline uint32_t joaat(const char* s)
 // ---------------------------------------------------------------------------------------------
 
 enum : uint32_t { kAlignNone = 0, kAlignChild = 1, kAlignParent = 2, kAlignAxis = 3, kModeMask = 3, kPelvis = 4 };
-enum : uint32_t { kClipMetres = 1 };
+enum : uint32_t { kClipMetres = 1, kClipExactGround = 2 };
 
 struct Entry {
     uint32_t tag = 0;
@@ -397,7 +397,8 @@ struct Retarget {
         std::vector<Q> sample_q;
         const Q bc = conj(basis);
         float min_clear = 1e9f;
-        const uint32_t step = clip.frames > 400 ? 2u : 1u;
+        // Imported clips request every frame so brief foot contacts are not skipped.
+        const uint32_t step = (clip.flags & kClipExactGround) ? 1u : (clip.frames > 400 ? 2u : 1u);
         for (uint32_t f = 0; f < clip.frames; f += step) {
             V3 off;
             clip.sample(static_cast<float>(f) / clip.fps, off, sample_q);

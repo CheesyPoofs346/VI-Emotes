@@ -1,3 +1,11 @@
+# Recovered Fortnite audio overlay
+
+- Add 1,159 deduplicated emotes with recovered audio (1,277 catalog entries).
+- Add a reproducible GLB/OGG-to-VIAN/PCM importer with persistent source-ID and animation-fingerprint deduplication.
+- Add opt-in exact ground-contact scanning for imported clips.
+- Provide converted media and the rebuilt plugin as a release overlay; see docs/FORTNITE_IMPORT.md.
+- Offline validated; GTA VI runtime playback is unverified.
+
 ## VI Emotes v1.1.1 (Hotfix)
 
 Quality-of-life hotfix on top of **v1.1** adding a **vehicle-safe wheel toggle**, **live in-game keybind customization** for both keyboard/mouse and controller, and verified **larp-more-better** compatibility.
