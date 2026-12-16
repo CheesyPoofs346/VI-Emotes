@@ -1,6 +1,6 @@
 # VI Emotes
 
-Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1.0.2.1)** running on **VODKA 0.7.6+** with **[VISE 0.6.2+](https://github.com/letilav0/VISE)**.
+Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1.0.2.1)** running on **VODKA 0.7.6+** or **larp-more-better 0.6.1+** with **[VISE 0.6.2+](https://github.com/letilav0/VISE)**.
 
 > Documentazione in italiano disponibile in [`scripts/vi_emotes/LEGGIMI.txt`](scripts/vi_emotes/LEGGIMI.txt).
 
@@ -16,14 +16,16 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
   - **Persistent Sync**: synced NPCs keep dancing even after you exit your own emote (e.g., jumping or moving) until you manually unlock them (`Y` / Triangle or Reset).
 - **Reset / Unstuck Button**: instant recovery (`R` on keyboard, `Square` / `X` on controller inside the wheel, or VISE menu) stops all audio, clears any stuck state, and releases all synced NPCs.
 - **Seamless Cyclic Loops & Post-Pose IK Guard**: C1-smooth multiplicative loop-seam closure plus Arm & Head/Look-At IK suppression so camera movement never twists arms or head.
-- **Full Keyboard + Mouse & Controller Support**: Fortnite-style mouse-wheel page switching plus native PlayStation (DualSense / DualShock) and Xbox controller bindings.
+- **Full Keyboard + Mouse & Controller Support**: Fortnite-style mouse-wheel page switching, live in-game rebinding for both KB/Mouse and controller from the VISE menu, automatic vehicle-safe wheel toggle (off in vehicles by default so it never interferes with the car radio), plus native PlayStation (DualSense / DualShock) and Xbox controller bindings.
 - **Clean HUD & VISE Menu Integration** (`Insert > Extensions & Custom Menus > VI Emotes`): wheel slow-motion and bottom status/sync popups are off by default and toggleable in the menu.
 
 ## Installation (From Release)
 
-1. Make sure you are running **VODKA 0.7.6+** and **VISE 0.6.2+**.
-2. Download **`VI-Emotes-v1.1.zip`** from the [Releases](https://github.com/skicarver522/VI-Emotes/releases) page.
-3. Extract the archive directly into your **VODKA / VISE root folder** so the files land in:
+1. Make sure you are running **VODKA 0.7.6+** or **larp-more-better 0.6.1+** with **VISE 0.6.2+**.
+2. Download from the [Releases](https://github.com/skicarver522/VI-Emotes/releases) page:
+   - **Fresh install:** **`VI-Emotes-v1.1.1.zip`** (full package with all 118 emotes, audio, icons, and plugin).
+   - **Already on v1.1:** **`VI-Emotes-v1.1.1-hotfix.zip`** (tiny script-only patch — just overwrite `scripts/`).
+3. Extract the archive directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`) so the files land in:
    ```
    plugins/vi-emotes-pose.asi
    scripts/vi_emotes.luau
@@ -62,7 +64,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 | **`Square`** (`X`) | **Reset / Unstuck** while wheel is open |
 | **Left Stick** | Walk (traversal emotes) or exit player emote |
 
-Custom bindings can be edited in `scripts/.data/vi_emotes.json` (`wheel_key`, `sync_key`, `pad_button`).
+Custom bindings can be changed directly in-game via **`Insert` -> `Extensions & Custom Menus` -> `VI Emotes` -> `Wheel key (KB/Mouse)` / `Wheel button (Pad)`** (`ESC` cancels, `Backspace` resets to default), or edited in `scripts/.data/vi_emotes.json` (`wheel_key`, `sync_key`, `pad_button`). The **`Wheel in vehicles`** toggle (off by default) is also in the same menu.
 
 ## Performance / Lowering Dancing NPCs (Party Mode)
 
@@ -103,7 +105,7 @@ poseplug\build\test_v3.exe path\to\clip.vian
 
 ## Requirements & Compatibility
 
-- **GTA VI Xbox Series X build `1.0.2.1`** running on **VODKA 0.7.6+**
+- **GTA VI Xbox Series X build `1.0.2.1`** running on **VODKA 0.7.6+** or **larp-more-better 0.6.1+** (including combined **VISE 0.6.2+ & Kerosene 0.13.0-alpha** setups)
 - **VISE 0.6.2+** (all native RVAs are signature-verified at startup before hooking; updating to VISE 0.6.2+ also resolves the earlier DX12 overlay conflict with VODKA's `MFGUnlocker` / `XeMFG`)
 
 ## Credits

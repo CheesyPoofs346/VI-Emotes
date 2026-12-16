@@ -1,8 +1,8 @@
-VI EMOTES v1.1 - mod per VISE (GTA VI 1.0.2.1 su VODKA)
-=======================================================
+VI EMOTES v1.1.1 - mod per VISE (GTA VI 1.0.2.1 su VODKA / larp-more-better)
+=============================================================================
 
-Ruota delle emote stile Fortnite per GTA VI 1.0.2.1 su VODKA 0.7.6+ e VISE 0.6.2+:
-118 emote (incluse 3 nuove emote Fortnite: BIRDBRAIN, Miku Miku ni Shite Ageru e
+Ruota delle emote stile Fortnite per GTA VI 1.0.2.1 su VODKA 0.7.6+ e larp-more-better 0.6.1+
+(con VISE 0.6.2+): 118 emote (incluse 3 nuove emote Fortnite: BIRDBRAIN, Miku Miku ni Shite Ageru e
 Peko Rap) con animazioni reali ritargettate sullo scheletro di GTA VI, motore audio
 XAudio2 con pausa/ripresa sincronizzata al Pause Menu, emote in cui si cammina,
 fisica dei vestiti sincronizzata, Party Mode (NPC sync fino a 500 NPC renderizzati
@@ -57,8 +57,10 @@ MENU VISE
   Insert (VISE Menu) > Extensions & Custom Menus > VI Emotes
   Reset / Unstuck, Stop all, NPC sync, Animazioni on/off, "Party auto", musica e volume,
   suoni della ruota, rallentatore ruota (disattivato di default), banner/popup HUD
-  (disattivati di default), muoversi ferma l'emote, pagine extra, raggio e numero
-  massimo di NPC, piu' l'elenco completo di tutte le 118 emote.
+  (disattivati di default), ruota nei veicoli ("Wheel in vehicles", disattivata di default
+  per non interferire con la radio dell'auto), cambio tasto ruota per tastiera/mouse e
+  controller ("Wheel key (KB/Mouse)" e "Wheel button (Pad)"), muoversi ferma l'emote,
+  pagine extra, raggio e numero massimo di NPC, piu' l'elenco completo di tutte le 118 emote.
 
 INSTALLAZIONE
   Estrai l'archivio direttamente nella cartella principale di VODKA/VISE (richiede VISE 0.6.2+):
@@ -79,7 +81,10 @@ LIMITI NOTI
     l'emote del giocatore si interrompe automaticamente.
 
 CAMBIARE I TASTI
-  Chiudi il gioco e modifica scripts\.data\vi_emotes.json:
+  Puoi cambiare i tasti della ruota direttamente in gioco dal menu VISE:
+    Insert > Extensions & Custom Menus > VI Emotes > "Wheel key (KB/Mouse)" / "Wheel button (Pad)"
+    (ESC annulla, BACKSPACE ripristina il default B / D-Pad Left).
+  In alternativa chiudi il gioco e modifica scripts\.data\vi_emotes.json:
     "wheel_key": "B", "sync_key": "Y", "pad_button": "DPAD_LEFT"
 
 CREDITI
