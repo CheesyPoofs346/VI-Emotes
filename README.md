@@ -31,6 +31,8 @@ All 1,276 wheel icons, including the original 118, are packed into five textures
 
 Developer checks: `test-plugin.cmd clip.vian`, `poseplug/build/test_music.exe --device` (muted XAudio2 loop/pause test), `python -m unittest discover -s converter`, and `lune run tests/guest_sync.luau` / `lune run tests/music_loop.luau`.
 
+Gameplay spot-checks confirmed the updated hips/back, music repeats, and NPC dance switching. Individual animation/model coverage remains partial.
+
 The catalog is split into modules below VISE's default 256 KiB source limit. The menu reuses 20 actions instead of registering 1,276 actions at startup, avoiding the execution budget failure. Every catalog entry remains available in the wheel and menu.
 
 ## Validation and limits
