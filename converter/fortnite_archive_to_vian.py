@@ -232,7 +232,11 @@ def convert(glb,meta,path):
         correction=unit(qm(inverse_bind,reference))
         corrections.append(correction)
         alt='SKEL_Neck_1'if tag=='SKEL_Neck0'else 'SKEL_Neck_2'if tag=='SKEL_Neck2'else None
-        flags=3|(4 if tag in ('SKEL_Pelvis','SKEL_Spine_Root')else 0)|(8 if tag.startswith('SKEL_Spine')else 0)
+        # Pelvis and spine live on separate branches in the target rig. Its pelvis
+        # and Spine0 can be nearly coincident, with a mostly horizontal offset;
+        # that offset cannot define the pelvis's longitudinal orientation.
+        relative_torso=tag=='SKEL_Pelvis'or tag.startswith('SKEL_Spine')
+        flags=3|(4 if tag in ('SKEL_Pelvis','SKEL_Spine_Root')else 0)|(8 if relative_torso else 0)
         entries.extend(struct.pack('<IIiiI3f',joaat(tag),joaat(alt)if alt else 0,parents[i],child,flags,1.,0.,0.))
     data=np.empty((frames,3+4*len(mapped)),dtype='<f4')
     # Pelvis displacement includes crouches/jumps; subtract the bind height and initial horizontal root displacement.
@@ -242,7 +246,7 @@ def convert(glb,meta,path):
         data[:,:2]-=(root_motion-root_motion[0])
     for i,(tag,node)in enumerate(mapped):
         correction=corrections[i]
-        if tag.startswith('SKEL_Spine'):
+        if tag=='SKEL_Pelvis'or tag.startswith('SKEL_Spine'):
             correction=bind[node][1][0].copy();correction[:3]*=-1
         data[:,3+4*i:7+4*i]=unit(qm(world[node][1],correction))
     if not np.isfinite(data).all():raise ValueError('Non-finite output pose')
