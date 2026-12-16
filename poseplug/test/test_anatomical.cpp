@@ -136,6 +136,21 @@ int main(int argc, char**)
                 const float fallback_cos = std::fmin(1.0f, std::fabs(qdot(incomplete.world[3], fallback)));
                 failures += 2 * std::acos(fallback_cos) * 57.29578f >= 0.1f;
             }
+            // Some game rigs put the first vertebra about a centimetre from the
+            // pelvis, mostly horizontally. That short landmark must not tip the hips.
+            Skeleton short_spine = skeleton;
+            short_spine.bind_pos[3] = rotate(conj(bind_world[2]), {0, 0.012f, 0.003f});
+            Clip neutral_hips = clip;
+            neutral_hips.entries[0].flags |= kBindDelta;
+            neutral_hips.data[3] = neutral_hips.data[4] = neutral_hips.data[5] = 0;
+            neutral_hips.data[6] = 1;
+            Retarget hips;
+            if (!hips.prepare(neutral_hips, short_spine)) return 1;
+            hips.evaluate(neutral_hips, short_spine, 0, output, output_positions);
+            const float hip_cos = std::fmin(1.0f, std::fabs(qdot(hips.world[1], bind_world[1])));
+            const float hip_error = 2 * std::acos(hip_cos) * 57.29578f;
+            std::printf("near-coincident pelvis/spine convention %d: %.3f degrees\n", convention, hip_error);
+            failures += hip_error >= 0.1f;
         }
     }
     return failures ? 1 : 0;

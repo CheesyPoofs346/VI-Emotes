@@ -6,7 +6,7 @@ Fortnite animation and audio collection for the VI Emotes wheel in GTA VI build 
 
 ## Install
 
-Download the full ZIP from this repository's Releases page, then apply the **standing-spine and icon hotfix** if the full package contains pose plugin 1.0.6. Extract into the VODKA/VISE root, merging `scripts` and `plugins`. Restart the game. VISE itself and the game are separate requirements.
+Download the full ZIP from this repository's Releases page, then apply the **pelvis, music, and NPC hotfix** (1.2.2) over earlier full packages. The hotfix includes replacement imported pose files and pose plugin 1.0.8; replacing the plugin alone does not correct the old pelvis channels. Extract into the VODKA/VISE root, merging `scripts` and `plugins`. Restart the game to clear cached clips. VISE itself and the game are separate requirements.
 
 The full release includes the pose plugin, all catalog animation/audio files, wheel UI, and scripts. No older emote release is required. Imported entries include body/finger animations and icons. The 160 confirmed imported traversal emotes support movement at the target game's walking pace without resetting animation or audio; source-specific Fortnite travel speeds were not recovered. Four hidden emotes use gesture icon fallbacks. Props, character meshes, facial effects, and Fortnite visual effects are not included.
 
@@ -23,9 +23,13 @@ Direct PlayStation controllers and Sunshine's DS4 mode use the game's controller
 
 ## Retargeting and large-catalog fixes
 
-Imported clips require **pose plugin 1.0.7** (the hotfix updates the earlier 1.0.6 package). They use complete anatomical reference frames, including bone roll, cross-branch pelvis/spine alignment, the complete seven-bone target spine, and the source facing basis. Spine motion uses the validated standing pose as its neutral posture, falling back to the mesh bind pose when no valid standing snapshot is available. This preserves model proportions while retaining intentional bends. Original RAGE clips keep their existing retargeting path. Restart the game after replacing the plugin.
+The current package uses **pose plugin 1.0.8** and regenerated imported pelvis channels. Pelvis motion uses a rotation delta rather than the nearly coincident pelvis/first-spine landmark that could tip the hips forward. It retains complete anatomical bone frames, the seven-bone spine, source facing, and model proportions. Validated standing posture supplies the torso baseline, with a bind-pose fallback. Original RAGE clips keep their existing retargeting path.
+
+Imported looping music plays its initial cue once, then skips recovered near-silent edge padding on repeats. Original music and one-shot behavior are preserved. NPC sync keeps base animation jobs enabled, avoids hard physical freezes, rejects failures for superseded clips, repairs missed switches, and retries visible NPCs after missing pose tracks or LOD changes.
 
 All 1,276 wheel icons, including the original 118, are packed into five textures. This avoids exhausting the renderer's fixed image pool while browsing the expanded catalog. The original PNGs are retained as a compatibility fallback. To regenerate the sheets, install Pillow and run `converter/build_emote_atlas.py --help`.
+
+Developer checks: `test-plugin.cmd clip.vian`, `poseplug/build/test_music.exe --device` (muted XAudio2 loop/pause test), `python -m unittest discover -s converter`, and `lune run tests/guest_sync.luau` / `lune run tests/music_loop.luau`.
 
 The catalog is split into modules below VISE's default 256 KiB source limit. The menu reuses 20 actions instead of registering 1,276 actions at startup, avoiding the execution budget failure. Every catalog entry remains available in the wheel and menu.
 

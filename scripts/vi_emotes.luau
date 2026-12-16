@@ -286,6 +286,7 @@ local walking = false       -- walking emote: the walking version plays
 
 type GuestState = {
     posed: boolean,
+    clip: string?,
     retry_pose: boolean?,
     retry_at: number?,
     frozen: boolean?,
@@ -693,11 +694,13 @@ local function music_start(emote, x: number, y: number, z: number)
         music.last_vol = vol
         music.path = emote.intro_wav or emote.loop_wav
         ui.music_on = true
+        local imported = string.sub(emote.id or "", 1, 3) == "fn_"
         pcall(vise.events.emit, "vi_emotes:pose", {
             cmd = "music_play",
             intro = emote.intro_wav or "",
             loop = emote.loop_wav or "",
             loop_flag = if emote.loop then "1" else "0",
+            gapless = if imported then "1" else "0",
             vol = string.format("%.3f", vol),
         })
         vise.log(TAG .. "music: " .. tostring(music.path))
@@ -788,10 +791,10 @@ local function lock_guest_state(h: string, on: boolean, posed: boolean?)
     call("PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT", "h,b->", h, not on)
     if on then
         call("PED::SET_PED_ALERTNESS", "h,i32->", h, 0)
-        if posed ~= false then
-            call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS", "h,b->", h, false)
-            call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS", "h,b->", h, false)
-        end
+        call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS", "h,b->", h, posed == false)
+        -- Native poses overwrite an animation frame; disabling the base graph can
+        -- prevent that frame from being generated for idle/low-LOD NPCs.
+        call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS", "h,b->", h, true)
     else
         call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS", "h,b->", h, true)
         call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS", "h,b->", h, true)
@@ -971,7 +974,8 @@ local function enforce_guest_lock(h: string, g: GuestState)
     level_upright(h)
     call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
     if g.frozen then
-        call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
+        call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false)
+        g.frozen = false
     end
     if g.posed then
         call("TASK::TASK_STAND_STILL", "h,i32->", h, -1)
@@ -985,7 +989,7 @@ end
 -- without ever blocking music, player input, or recruitment):
 -- * Always checks the closest nearby guests (<= 45m) + a rolling slice of 45 guests per tick.
 -- * Immediately unfreezes & releases any guest hit by a vehicle, hurt, ragdolled, or killed.
--- * Freezes detached/settling guests once grounded, retries fallback poses, and blocks AI overrides.
+-- * Keeps the base graph active, retries visible fallback poses, and blocks AI overrides.
 local watch_cursor = 1
 
 local function maintain_one_guest(h: string, g: GuestState, px: number?, py: number?, pz: number?, r2: number, drop_r2: number): boolean
@@ -1012,13 +1016,22 @@ local function maintain_one_guest(h: string, g: GuestState, px: number?, py: num
         end
         return false
     end
-    if not g.frozen and sync_clock >= (g.freeze_at or 0) then
-        if not flag("ENTITY::IS_ENTITY_IN_AIR", h) or sync_clock >= (g.freeze_at or 0) + 1.2 then
-            level_upright(h)
-            call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
-            call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
-            g.frozen = true
+    if g.frozen then
+        call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false)
+        g.frozen = false
+    end
+    if sync_emote and g.clip ~= (sync_emote.pose or sync_emote.id) then
+        if not pose_usable(sync_emote) then pose_stop(h) end
+        clear_tasks(h, true)
+        g.clip = sync_emote.pose or sync_emote.id
+        local ok, posed = start_on_guest(h, sync_emote)
+        if not ok then
+            release_guest(h)
+            guests[h] = nil
+            return false
         end
+        g.posed = posed
+        lock_guest_state(h, true, posed)
     end
     if d2 <= 65 * 65 then
         if guest_broke_state(h, g) then
@@ -1027,10 +1040,12 @@ local function maintain_one_guest(h: string, g: GuestState, px: number?, py: num
             set_ik_enabled(h, false)
         end
     end
-    if not g.posed and g.retry_pose and sync_clock >= (g.retry_at or 0) and d2 <= r2 and pose_usable(sync_emote) then
+    if not g.posed and g.retry_pose and sync_clock >= (g.retry_at or 0) and d2 <= r2
+        and (d2 <= 65 * 65 or flag("ENTITY::IS_ENTITY_ON_SCREEN", h)) and pose_usable(sync_emote) then
         g.retry_at = sync_clock + RESCAN_INTERVAL
         clear_tasks(h, true)
         level_upright(h)
+        g.clip = sync_emote.pose or sync_emote.id
         local ok, posed = start_on_guest(h, sync_emote)
         if ok then
             g.posed = posed
@@ -1201,20 +1216,20 @@ local function recruit(ped: string)
         end
         call("TASK::CLEAR_PED_SECONDARY_TASK", "h->", h)
         clear_tasks(h, true)
-        local was_tilted = level_upright(h)
+        level_upright(h)
         call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
         local ok, posed = start_on_guest(h, sync_emote)
         if ok then
-            local freeze_now = not was_attached_obj and not in_scen and not was_tilted and not flag("ENTITY::IS_ENTITY_IN_AIR", h)
-            if freeze_now then
-                call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
-            end
+            -- TASK_STAND_STILL / in-place scenarios hold position without the
+            -- hard-freeze flag that can suppress the NPC's animation jobs.
+            call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false)
             guests[h] = {
                 posed = posed,
+                clip = sync_emote.pose or sync_emote.id,
                 retry_pose = false,
                 retry_at = 0,
-                frozen = freeze_now,
-                freeze_at = if freeze_now then 0 else sync_clock + 0.45,
+                frozen = false,
+                freeze_at = 0,
                 hp = health(h),
                 d2 = cand.d2,
             }
@@ -1246,24 +1261,30 @@ local function switch_guests(emote)
         if guests[h] and exists(h) then
             local g = guests[h]
             local was_frozen = if g then g.frozen == true else false
-            local freeze_at = if g then (g.freeze_at or 0) else 0
             local hp = if g then g.hp else health(h)
             local d2 = if g then g.d2 else 0
             if g and g.posed and not pose_usable(emote) then
                 pose_stop(h)
             end
             clear_tasks(h, true)
-            local _, posed = start_on_guest(h, emote)
-            lock_guest_state(h, true, posed)
-            guests[h] = {
-                posed = posed,
-                retry_pose = false,
-                retry_at = 0,
-                frozen = was_frozen,
-                freeze_at = freeze_at,
-                hp = hp,
-                d2 = d2,
-            }
+            if was_frozen then call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false) end
+            local ok, posed = start_on_guest(h, emote)
+            if ok then
+                lock_guest_state(h, true, posed)
+                guests[h] = {
+                    posed = posed,
+                    clip = emote.pose or emote.id,
+                    retry_pose = false,
+                    retry_at = 0,
+                    frozen = false,
+                    freeze_at = 0,
+                    hp = hp,
+                    d2 = d2,
+                }
+            else
+                release_guest(h)
+                guests[h] = nil
+            end
         end
         if idx % 60 == 0 then
             yield_tick()
@@ -1473,18 +1494,24 @@ local function do_fallback(h: string, clip: string, reason: string?)
         return
     end
     local g = guests[h]
-    if g and g.posed and sync_emote then
+    if g and g.posed and sync_emote and g.clip == clip then
         pose_stop(h)
         g.posed = false
-        if reason == "no_skel" or reason == "no_pass" or reason == "lost" or reason == "full" then
+        if reason == "no_skel" or reason == "no_pass" or reason == "no_tracks" or reason == "lost" or reason == "full" then
             g.retry_pose = true
             g.retry_at = sync_clock + RESCAN_INTERVAL
         end
         if exists(h) then
+            if g.frozen then call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false) end
+            g.frozen = false
             set_ik_enabled(h, true)
+            lock_guest_state(h, true, false)
             -- Clear TASK_STAND_STILL before starting fallback scenario so the NPC never freezes stiff
             clear_tasks(h, true)
-            start_scenario(h, sync_emote.hash or DEFAULT_DANCE)
+            if not start_scenario(h, sync_emote.hash or DEFAULT_DANCE) then
+                release_guest(h)
+                guests[h] = nil
+            end
         end
     end
 end

@@ -1,9 +1,36 @@
 """Offline geometric checks for the archive importer (no game or Blender required)."""
 import json,struct,unittest,tempfile,pathlib,re,types
 import numpy as np
-from fortnite_archive_to_vian import GLB,norm,read_catalog,write_catalog,anatomical_frame,qm,qr,expand_spine,clean_name,TRAVERSAL_NAMES
+from fortnite_archive_to_vian import GLB,norm,read_catalog,write_catalog,anatomical_frame,qm,qr,expand_spine,clean_name,TRAVERSAL_NAMES,convert,joaat
 
 class ImportTests(unittest.TestCase):
+    def test_neutral_pelvis_uses_rotation_delta_not_a_spine_landmark_frame(self):
+        # A neutral source pelvis must remain neutral even when the destination's
+        # first vertebra is only millimetres away and mostly horizontally offset.
+        nodes=[{'name':'root','children':[1]},
+               {'name':'pelvis','translation':[0,1,0],'children':[2,7,8]},
+               {'name':'spine_01','translation':[0,.1,0],'children':[3]},
+               {'name':'spine_02','translation':[0,.2,0],'children':[4,5,6]},
+               {'name':'head','translation':[0,.3,0]},
+               {'name':'upperarm_l','translation':[-.2,.1,0]},
+               {'name':'upperarm_r','translation':[.2,.1,0]},
+               {'name':'foot_l','translation':[-.1,-1,0]},
+               {'name':'foot_r','translation':[.1,-1,0]}]
+        data=struct.pack('<2f',0,1)
+        doc={'nodes':nodes,'bufferViews':[{'byteOffset':0}],
+             'accessors':[{'bufferView':0,'componentType':5126,'type':'SCALAR','count':2}],
+             'animations':[{'samplers':[{'input':0}], 'channels':[]}]}
+        js=json.dumps(doc).encode();js+=b' '*((-len(js))%4)
+        glb=GLB(struct.pack('<4sII',b'glTF',2,28+len(js)+len(data))+struct.pack('<I4s',len(js),b'JSON')+js+struct.pack('<I4s',len(data),b'BIN\0')+data)
+        with tempfile.TemporaryDirectory()as directory:
+            path=pathlib.Path(directory)/'neutral.vian'
+            convert(glb,{'sections':[{'Time':0,'Length':1,'Loop':True}]},path)
+            b=path.read_bytes();bones=struct.unpack_from('<I',b,16)[0]
+            entries=[struct.unpack_from('<IIiiI3f',b,68+i*32)for i in range(bones)]
+            index=next(i for i,e in enumerate(entries)if e[0]==joaat('SKEL_Pelvis'))
+            self.assertTrue(entries[index][4]&8,'pelvis must bypass the short spine-landmark calibration')
+            values=np.frombuffer(b,dtype='<f4',offset=68+bones*32).reshape(-1,3+4*bones)
+            np.testing.assert_allclose(values[:,3+index*4:7+index*4],np.tile([0,0,0,1],(len(values),1)),atol=1e-6)
     def fixture(self):
         raw=struct.pack('<2f6f8f',0,1,1,0,0,3,0,0,0,0,0,1,0,0,1,0)
         d={'asset':{'version':'2.0'},'nodes':[{'children':[1],'scale':[2,1,1]},{'translation':[1,0,0]}],
