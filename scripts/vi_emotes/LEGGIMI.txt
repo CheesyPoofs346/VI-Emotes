@@ -1,40 +1,46 @@
-VI EMOTES v1.0.0 - mod per VISE (GTA VI 1.0.2.1 su VODKA)
-=========================================================
+VI EMOTES v1.1 - mod per VISE (GTA VI 1.0.2.1 su VODKA)
+=======================================================
 
-Ruota delle emote stile Fortnite per GTA VI 1.0.2.1 su VODKA + VISE: 115 emote con le
-loro animazioni reali ritargettate sullo scheletro di GTA VI, musica di intro + loop,
-emote in cui si cammina, fisica dei vestiti sincronizzata, Party Mode (NPC sync fino
-a 500 NPC renderizzati a tempo con te) e supporto completo tastiera/mouse + controller.
+Ruota delle emote stile Fortnite per GTA VI 1.0.2.1 su VODKA 0.7.6+ e VISE 0.6.2+:
+118 emote (incluse 3 nuove emote Fortnite: BIRDBRAIN, Miku Miku ni Shite Ageru e
+Peko Rap) con animazioni reali ritargettate sullo scheletro di GTA VI, motore audio
+XAudio2 con pausa/ripresa sincronizzata al Pause Menu, emote in cui si cammina,
+fisica dei vestiti sincronizzata, Party Mode (NPC sync fino a 500 NPC renderizzati
+con blocco stato e rescan continuo dell'area) e supporto completo tastiera/mouse + controller.
 
 COMANDI
   Tastiera e Mouse
-    B (tieni premuto)     apre la ruota (il gioco rallenta); rilascia B per l'emote evidenziata
-    B (tocco)             ferma l'emote, oppure ripete l'ultima
+    B (tieni premuto)     apre la ruota; rilascia B per l'emote evidenziata
+    B (tocco)             ferma l'emote del giocatore, oppure ripete l'ultima
     1-8                   scegli lo spicchio (1 = in alto, poi in senso orario)
     0                     togli la selezione (rilasciando B non succede niente)
     Rotella mouse / , . / PagSu-PagGiu  pagina precedente / successiva (giu' = avanti, su = indietro)
     Mouse                 punta lo spicchio, se usi il mouse look di vise-mnk (F2)
-    Y                     NPC sync ON/OFF (Party Mode)
+    Y                     NPC sync ON/OFF (Party Mode - sblocca gli NPC quando lo disattivi)
+    R (in ruota)          Reset / Unstuck: ferma tutto, sblocca il pg e rilascia tutti gli NPC
     W                     nelle emote segnate "W" cammini ballando
-    A / S / D / SPAZIO    fermano l'emote (anche W, nelle emote senza "W")
+    A / S / D / SPAZIO    fermano la tua emote (gli NPC syncati restano a ballare finche' non li sblocchi)
 
   Controller (PlayStation DualSense / DualShock / Xbox)
     Tieni D-pad SINISTRA  apre la ruota; rilascialo per fare l'emote
-    Tocco D-pad SINISTRA  ferma l'emote, oppure ripete l'ultima
+    Tocco D-pad SINISTRA  ferma la tua emote, oppure ripete l'ultima
     Levetta destra        punta lo spicchio
     L1 / R1  (LB / RB)    cambia pagina
     Cerchio  (B)          annulla
     Triangolo (Y)         NPC sync ON/OFF (mentre la ruota e' aperta)
-    Levetta sinistra      cammina (emote "W") o ferma l'emote
+    Quadrato (X)          Reset / Unstuck (mentre la ruota e' aperta)
+    Levetta sinistra      cammina (emote "W") o ferma la tua emote
 
   I tasti sono scelti per evitare conflitti con VODKA e vise-mnk.
 
 NPC SYNC (PARTY MODE)
   Premi Y durante (o dopo) un'emote: l'emote riparte da capo e tutti gli NPC umani a piedi
-  renderizzati intorno a te (raggio e limite configurabili fino a 500 m / 500 NPC) ballano
-  la stessa emote a tempo con te. Se cambi emote cambiano anche loro.
-  Se ti fermi o te ne vai continuano a ballare con la musica dov'eravate.
-  Premi Y di nuovo (oppure Menu > Stop all) per lasciarli andare.
+  renderizzati intorno a te (raggio e limite configurabili fino a 500 m / 500 NPC) interrompono
+  le azioni/scenari in corso, si bloccano sul posto e ballano a tempo con te.
+  Ogni secondo la mod riesegue la scansione dell'area per sincronizzare eventuali nuovi NPC.
+  Gli NPC syncati non cambiano stato da soli (tranne se investiti, colpiti o uccisi) e
+  continuano a ballare anche se tu esci dall'emote (es. saltando o muovendoti), finche'
+  non premi di nuovo Y oppure Reset / Unstuck (R / Quadrato).
 
   PRESTAZIONI (se lagga con troppi NPC):
   - In gioco: premi Insert > Extensions & Custom Menus > VI Emotes e abbassa "Max NPCs"
@@ -42,29 +48,35 @@ NPC SYNC (PARTY MODE)
   - Valori ancora piu' bassi: chiudi il gioco e modifica scripts\.data\vi_emotes.json,
     impostando ad es. "sync_max": 25 (da 1 a 500) e "sync_radius": 30 (da 10 a 500).
 
+PAUSA DI GIOCO
+  Aprendo il Pause Menu di GTA VI, sia la canzone (XAudio2) sia l'animazione del giocatore
+  e di tutti gli NPC si congelano esattamente in quel punto e riprendono perfettamente in sync
+  quando togli la pausa.
+
 MENU VISE
   Insert (VISE Menu) > Extensions & Custom Menus > VI Emotes
-  Ferma tutto, NPC sync, Animazioni RDR2 on/off, "si uniscono da soli", musica e volume,
-  suoni della ruota, rallentatore, muoversi ferma l'emote, pagine extra, raggio e numero
-  massimo di NPC, piu' l'elenco completo di tutte le 115 emote.
+  Reset / Unstuck, Stop all, NPC sync, Animazioni on/off, "Party auto", musica e volume,
+  suoni della ruota, rallentatore ruota (disattivato di default), banner/popup HUD
+  (disattivati di default), muoversi ferma l'emote, pagine extra, raggio e numero
+  massimo di NPC, piu' l'elenco completo di tutte le 118 emote.
 
 INSTALLAZIONE
-  Estrai l'archivio direttamente nella cartella principale di VODKA/VISE:
-    plugins\vi-emotes-pose.asi           plugin nativo di posa/cloth/expressions
+  Estrai l'archivio direttamente nella cartella principale di VODKA/VISE (richiede VISE 0.6.2+):
+    plugins\vi-emotes-pose.asi           plugin nativo di posa/cloth/expressions + XAudio2 + pausa
     scripts\vi_emotes.luau               script principale Luau
-    scripts\lib\vi_emotes_rdr.luau       catalogo delle 115 emote
+    scripts\lib\vi_emotes_rdr.luau       catalogo delle 118 emote
     scripts\lib\vi_emotes_list.luau      catalogo scenari GTA (pagine extra / fallback)
     scripts\vi_emotes\poses\*.vian       animazioni ritargettate (.vian)
     scripts\vi_emotes\rdr\<id>\         icone, grafica ruota, intro.wav e loop.wav
     scripts\vi_emotes\ui\                grafica e suoni di riserva della ruota
 
-  Se il plugin .asi non e' presente (o se disattivi "Animazioni RDR2" dal menu), la mod
+  Se il plugin .asi non e' presente (o se disattivi le animazioni dal menu), la mod
   usa automaticamente i balli nativi di GTA VI come fallback.
 
 LIMITI NOTI
   - Niente oggetti di scena esterni (chitarre, microfoni, ecc. della mod RDR2).
   - In veicolo, in acqua, in caduta, su scale, in combattimento o se vieni colpito
-    l'emote si interrompe automaticamente.
+    l'emote del giocatore si interrompe automaticamente.
 
 CAMBIARE I TASTI
   Chiudi il gioco e modifica scripts\.data\vi_emotes.json:

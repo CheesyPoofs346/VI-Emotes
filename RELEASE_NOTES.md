@@ -1,23 +1,38 @@
-## VI Emotes v1.0.0 — First Release
+## VI Emotes v1.1
 
-Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI 1.0.2.1** on **VODKA + VISE**.
+Major update adding **3 new Fortnite emotes**, **sample-accurate Pause Menu sync (animation + music)**, a **Party Mode / NPC Sync overhaul**, a **Reset / Unstuck** button, and **VODKA 0.7.6 + VISE 0.6.2** compatibility.
 
-### Highlights
-- **115 emotes** across 15 wheel pages with real retargeted animations (`vi-emotes-pose.asi`) and intro + loop 3D audio.
-- **Walking / traversal emotes** with phase-matched `stand <-> walk` crossfades and steady slope-safe ground speed.
-- **Cloth physics & `crExpressions` sync** across player and NPCs (`cloth_job`, `expr_job`, `eval_pose`, `fast_pose_job`).
-- **Party Mode (NPC Sync)** scanning the full spatial ped grid and `CPed` pool (up to 500 rendered on-foot NPCs dancing in sync, with smooth blend-in, grounding guard, and upright tilt compensation).
-- **Seamless C1 cyclic loop closure** eliminating wrap snaps on non-cyclic source clips.
-- **Arm & Head/Look-At IK suppression** during emotes so camera movement never twists arms or head.
-- **Mouse wheel page switching** + **PlayStation / Xbox controller** support.
+### What's New
+- **3 New Fortnite Emotes (118 total)** — added to **Wheel Page 1** with a yellow `NEW` badge (and `[NEW]` tag in the VISE menu), complete with retargeted `.vian` animations, official transparent icons, and gapless 48 kHz intro + loop audio:
+  - **BIRDBRAIN**
+  - **Miku Miku ni Shite Ageru**
+  - **Peko Rap** *(traversal `W` walking emote)*
+- **True Pause Menu Freeze & Resume (Animation + Music)**:
+  - Added a native **XAudio2** gapless `intro -> loop` music engine directly inside `vi-emotes-pose.asi` (v1.0.4).
+  - Added an OS-level GTA VI pause-state watcher reading `fwTimer` pause flags (`0x07446278`, `0x0ABBE2E0`, `0x0ABBE2E1`) and GTA VI's audio pause mask (`[0x074F8AB8]+0x0C`) directly so both the music and every dancing skeleton freeze on the exact frame/sample even while GTA VI suspends its Script VM during the Pause Menu, and resume in lockstep when unpaused.
+  - Added post-resume input debounce (`0.25s`) so closing the Pause Menu with `B`/Circle or `ESC` never cancels your emote or jams the wheel.
+- **Reset / Unstuck Button**:
+  - Press **`R`** (keyboard) or **`Square` / `X`** (controller) while the wheel is open — or use **`Reset / Unstuck (stop all)`** in the VISE menu — to immediately clear any stuck emote state, stop audio, and release all synced NPCs.
+
+### Party Mode / NPC Sync Improvements
+- **Persistent NPC Sync**: synced NPCs now keep dancing (with music anchored at the crowd) even if you exit your own emote (by jumping, moving, tapping `B`, taking damage, etc.), and stay synced until you manually unlock them with **`Y`** (or Triangle in the wheel) or **Reset / Unstuck**.
+- **Strict NPC State Locking & Scenario Interruption**: recruited NPCs immediately exit active scenarios (sitting, lying down, leaning, ambient tasks), detach from props, level upright, freeze in place, and stay locked to the dance — while still **immediately unfreezing and releasing** if hit by a vehicle, damaged, ragdolled, or killed.
+- **Continuous 1.0 s Area Rescan & Budget-Safe Batching**: fixed VISE's `Luau execution budget exceeded (120000 steps)` error at 400+ dancing NPCs and eliminated audio cutoffs by moving audio to a dedicated non-yielding tick and batching recruitment/monitoring smoothly across frames.
+
+### UI / UX Changes
+- **Wheel Slow-Motion OFF by Default**: opening the emote wheel no longer slows down game time unless re-enabled in the VISE menu.
+- **Minimal HUD by Default**: the bottom active-emote banner and NPC sync toast popups are now hidden by default (toggle **`Show status banner`** in the VISE menu to re-enable them).
+
+### Compatibility
+- Verified on **VODKA 0.7.6** + **VISE 0.6.2** (updating to VISE 0.6.2+ resolves the startup DX12 overlay crash alongside VODKA's `MFGUnlocker` / `XeMFG` reported in #1).
 
 ### Installation
-1. Download `VI-Emotes-v1.0.0.zip` below.
-2. Extract it into your VODKA / VISE root directory (`plugins/` and `scripts/`).
-3. Launch the game and hold **`B`** (keyboard) or **`D-Pad Left`** (controller) to open the wheel; press **`Y`** for Party Mode.
+1. Ensure you are on **VODKA 0.7.6+** and **VISE 0.6.2+**.
+2. Download `VI-Emotes-v1.1.zip` below and extract it directly into your VODKA / VISE root folder (`plugins/` and `scripts/`).
+3. Launch the game and hold **`B`** (keyboard) or **`D-Pad Left`** (controller) to open the wheel; press **`Y`** for Party Mode and **`R` / `Square`** (in wheel) for Reset / Unstuck.
 
 ### Performance Tip (Party Mode)
-Party Mode defaults to up to **500 NPCs / 500 m**. If you experience lag in dense crowds, lower **`Max NPCs`** and **`NPC sync radius`** in **`Insert` -> `Extensions & Custom Menus` -> `VI Emotes`**, or set custom values (e.g. `"sync_max": 25`, `"sync_radius": 30`) in `scripts/.data/vi_emotes.json`.
+Party Mode defaults to up to **500 NPCs / 500 m**. If you experience FPS drops in crowded areas, lower **`Max NPCs`** and **`NPC sync radius`** in **`Insert` -> `Extensions & Custom Menus` -> `VI Emotes`**, or set custom values (e.g. `"sync_max": 25`, `"sync_radius": 30`) in `scripts/.data/vi_emotes.json`.
 
 ### Credits
 - Built on **[VISE](https://github.com/letilav0/VISE)** by `letilav0`.

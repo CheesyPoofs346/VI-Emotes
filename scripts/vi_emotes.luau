@@ -39,10 +39,11 @@ local UI_DIR = "vi_emotes/ui/"
 local RDR_DIR = "vi_emotes/rdr/"
 local FN_DIR = "vi_emotes/fortnite/"
 local MUSIC_DIR = "vi_emotes/music/"
-local SETTINGS_VERSION = 5
+local SETTINGS_VERSION = 7
 local MUSIC_GAIN = 0.55       -- overall music level (the menu volume multiplies this)
 local WALK_SPEED = 1.4        -- metres a second of GTA's walk (move rate 1)
 local DEFAULT_DANCE = 0xAF92DD46 -- stand_dance_techno_high: stand-in when there is no body animation
+local RESCAN_INTERVAL = 1.0   -- seconds between full-area NPC rescans while sync is active
 
 -- ---------------------------------------------------------------------------
 -- Settings (saved in scripts/.data/vi_emotes.json)
@@ -61,7 +62,8 @@ local DEFAULTS = {
     music = true,            -- play the emote's music
     music_volume = 1.0,      -- 0.25 .. 2
     ui_sounds = true,        -- wheel tick / open / play sounds
-    slow_wheel = true,       -- slow motion while the wheel is open (like the RDR2 mod)
+    slow_wheel = false,      -- slow motion while the wheel is open (off by default)
+    show_hud = false,        -- bottom status banner showing active emote and dancing NPC count
     extra_pages = false,     -- also the GTA dances and the Fortnite-track pages of the first versions
 }
 
@@ -93,6 +95,14 @@ local function load_settings()
             -- version 5 raises NPC sync radius and crowd limit to full CPed pool
             settings.sync_radius = DEFAULTS.sync_radius
             settings.sync_max = DEFAULTS.sync_max
+        end
+        if version < 6 then
+            -- version 6 disables wheel slow-motion by default
+            settings.slow_wheel = false
+        end
+        if version < 7 then
+            -- version 7 hides the bottom active-emote / NPC-count status banner by default
+            settings.show_hud = false
         end
     end
     settings.sync_radius = math.clamp(math.floor(settings.sync_radius), 10, 500)
@@ -179,6 +189,7 @@ for i, e in ipairs(RDR) do
         intro_wav = if e.intro_wav then RDR_DIR .. id .. "/intro.wav" else nil,
         loop_wav = if e.loop_wav then RDR_DIR .. id .. "/loop.wav" else nil,
         icon = RDR_DIR .. id .. "/icon.png",
+        is_new = e.is_new == true,
         hash = fallback_by_name[slug(label)]
             or (if #fallback_dances > 0 then fallback_dances[(i - 1) % #fallback_dances + 1] else DEFAULT_DANCE),
     })
@@ -266,8 +277,18 @@ local current_t = 0.0       -- seconds since it started
 local last_emote = nil
 local walking = false       -- walking emote: the walking version plays
 
-local guests = {}           -- [handle] = { posed = bool }
+type GuestState = {
+    posed: boolean,
+    retry_pose: boolean?,
+    retry_at: number?,
+    frozen: boolean?,
+    freeze_at: number?,
+    hp: number?,
+    d2: number?,
+}
+local guests: { [string]: GuestState } = {}
 local guest_list = {}       -- same handles, in order
+local injured_until: { [string]: number } = {} -- cooldown for hit/run-over NPCs so they ragdoll/die naturally
 local sync_emote = nil      -- what the guests dance
 local sync_on = false       -- NPC sync (Y): guests keep dancing after you stop
 
@@ -360,11 +381,43 @@ local function can_emote(h: string): boolean
 end
 
 -- Levels out any residual pitch/roll tilt (e.g. from lying on a beach towel/lounger or leaning)
-local function level_upright(h: string)
+local function level_upright(h: string): boolean
     local ok, rx, ry = call("ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", h, 2)
     if ok and type(rx) == "number" and type(ry) == "number" and (math.abs(rx) > 0.08 or math.abs(ry) > 0.08) then
         call("ENTITY::SET_ENTITY_HEADING", "h,f32->", h, heading(h))
+        return true
     end
+    return false
+end
+
+local function is_attached_blocking(h: string): boolean
+    return flag("ENTITY::IS_ENTITY_ATTACHED_TO_ANY_VEHICLE", h)
+        or flag("ENTITY::IS_ENTITY_ATTACHED_TO_ANY_PED", h)
+end
+
+local function is_in_scenario(h: string): boolean
+    return flag("PED::IS_PED_USING_ANY_SCENARIO", h)
+        or flag("TASK::IS_PED_ACTIVE_IN_SCENARIO", h)
+end
+
+local function can_recruit_guest(h: string): boolean
+    if not exists(h)
+        or flag("ENTITY::IS_ENTITY_DEAD", h)
+        or in_vehicle(h)
+        or is_attached_blocking(h)
+        or flag("PED::IS_PED_RAGDOLL", h)
+        or flag("PED::IS_PED_FALLING", h)
+        or flag("PED::IS_PED_SWIMMING", h)
+        or flag("PED::IS_PED_CLIMBING", h)
+        or flag("PED::_IS_PED_CLIMBING_LADDER", h)
+    then
+        return false
+    end
+    -- Allow NPCs sitting/lying on chairs, benches, loungers, or scenario props even if flagged in-air.
+    if flag("ENTITY::IS_ENTITY_ATTACHED_TO_ANY_OBJECT", h) or is_in_scenario(h) then
+        return true
+    end
+    return not flag("ENTITY::IS_ENTITY_IN_AIR", h)
 end
 
 -- Disables post-pose Arm IK and Head/Camera Look-At IK while a posed emote is playing
@@ -486,9 +539,26 @@ end
 
 local pose = {
     ready = false,          -- the plugin answered
+    music_ready = false,    -- v1.0.3+: built-in XAudio2 pausable music player
     hello_t = 0.0,
     hellos = 0,
 }
+
+local game_paused = false
+local plugin_paused = false
+local resume_grace_t = 0.0
+
+local function is_game_paused(): boolean
+    return game_paused or plugin_paused
+end
+
+local function set_pause_state(p: boolean)
+    if game_paused == p then
+        return
+    end
+    game_paused = p
+    pcall(vise.events.emit, "vi_emotes:pose", { cmd = "pause", paused = if p then "1" else "0" })
+end
 
 local function hex_handle(h: string): string
     return (string.gsub(h, ".", function(c)
@@ -539,6 +609,8 @@ end
 
 local music = {
     id = nil :: number?,
+    plugin = false,         -- true when played via vi-emotes-pose.asi XAudio2 (supports pause/resume)
+    last_vol = -1.0,
     path = nil :: string?,  -- playing now
     next = nil :: string?,  -- after it ends (the loop)
     emote = nil,
@@ -569,6 +641,11 @@ local function music_paths(emote): { string }
 end
 
 local function music_stop()
+    if music.plugin then
+        pcall(vise.events.emit, "vi_emotes:pose", { cmd = "music_stop" })
+        music.plugin = false
+        music.last_vol = -1.0
+    end
     if music.id then
         pcall(vise.audio.stop, music.id)
     end
@@ -603,6 +680,22 @@ local function music_start(emote, x: number, y: number, z: number)
         return
     end
     music.emote = emote
+    if emote.kind == "rdr" and pose.music_ready and (emote.intro_wav or emote.loop_wav) then
+        local vol = settings.music_volume * MUSIC_GAIN
+        music.plugin = true
+        music.last_vol = vol
+        music.path = emote.intro_wav or emote.loop_wav
+        ui.music_on = true
+        pcall(vise.events.emit, "vi_emotes:pose", {
+            cmd = "music_play",
+            intro = emote.intro_wav or "",
+            loop = emote.loop_wav or "",
+            loop_flag = if emote.loop then "1" else "0",
+            vol = string.format("%.3f", vol),
+        })
+        vise.log(TAG .. "music: " .. tostring(music.path))
+        return
+    end
     local paths = music_paths(emote)
     if emote.kind == "rdr" then
         -- intro, then the loop over and over (the loop alone when there is no intro)
@@ -644,6 +737,23 @@ local function music_tick(ped: string?)
     if not x then
         return
     end
+    if music.plugin then
+        local atten = 1.0
+        if okc and cx then
+            local dx, dy, dz = (x :: number) - (cx :: number), (y :: number) - (cy :: number), ((z :: number) + 0.8) - (cz :: number)
+            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dist > 4.0 then
+                atten = math.clamp(1.0 - (dist - 4.0) / 41.0, 0.0, 1.0)
+                atten = atten * atten
+            end
+        end
+        local vol = settings.music_volume * MUSIC_GAIN * atten
+        if math.abs(vol - music.last_vol) > 0.01 then
+            music.last_vol = vol
+            pcall(vise.events.emit, "vi_emotes:pose", { cmd = "music_vol", vol = string.format("%.3f", vol) })
+        end
+        return
+    end
     local ok, still = false, false
     if music.id then
         ok, still = pcall(vise.audio.playing, music.id)
@@ -665,6 +775,22 @@ end
 -- NPC sync
 -- ---------------------------------------------------------------------------
 
+local function lock_guest_state(h: string, on: boolean, posed: boolean?)
+    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", h, on)
+    call("PED::SET_PED_KEEP_TASK", "h,b->", h, on)
+    call("PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT", "h,b->", h, not on)
+    if on then
+        call("PED::SET_PED_ALERTNESS", "h,i32->", h, 0)
+        if posed ~= false then
+            call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS", "h,b->", h, false)
+            call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS", "h,b->", h, false)
+        end
+    else
+        call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS", "h,b->", h, true)
+        call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS", "h,b->", h, true)
+    end
+end
+
 local function start_on_guest(h: string, emote): (boolean, boolean)
     if pose_usable(emote) then
         call("TASK::TASK_STAND_STILL", "h,i32->", h, -1)
@@ -681,10 +807,12 @@ local function release_guest(h: string)
         pose_stop(h)
     end
     if exists(h) then
+        call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false)
         set_ik_enabled(h, true)
-        clear_tasks(h, false)
-        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", h, false)
-        call("PED::SET_PED_KEEP_TASK", "h,b->", h, false)
+        if not flag("ENTITY::IS_ENTITY_DEAD", h) and not flag("PED::IS_PED_RAGDOLL", h) and not in_vehicle(h) then
+            clear_tasks(h, false)
+        end
+        lock_guest_state(h, false, true)
     end
 end
 
@@ -692,16 +820,56 @@ local pool_peds: { string } = {}
 local pool_peds_seen: { [string]: boolean } = {}
 local last_sync_logged = -1
 
-local function end_sync()
-    for _, h in ipairs(guest_list) do
-        release_guest(h)
+local function yield_tick()
+    if type(vise.wait) == "function" then
+        vise.wait(0)
+    end
+end
+
+local function has_user_job(): boolean
+    for _, j in ipairs(jobs) do
+        if j.kind ~= "fallback" then
+            return true
+        end
+    end
+    return false
+end
+
+local function end_sync(allow_yield: boolean?)
+    local to_release = guest_list
+    local posed_map: { [string]: boolean } = {}
+    for _, h in ipairs(to_release) do
+        local g = guests[h]
+        if g and g.posed then
+            posed_map[h] = true
+        end
     end
     guests = {}
     guest_list = {}
+    injured_until = {}
     sync_emote = nil
     sync_on = false
     ui.sync_count = 0
     last_sync_logged = -1
+
+    for idx, h in ipairs(to_release) do
+        if not guests[h] then
+            if posed_map[h] then
+                pose_stop(h)
+            end
+            if exists(h) then
+                call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false)
+                set_ik_enabled(h, true)
+                if not flag("ENTITY::IS_ENTITY_DEAD", h) and not flag("PED::IS_PED_RAGDOLL", h) and not in_vehicle(h) then
+                    clear_tasks(h, false)
+                end
+                lock_guest_state(h, false, true)
+            end
+        end
+        if allow_yield and idx % 60 == 0 then
+            yield_tick()
+        end
+    end
 end
 
 local function all_world_peds(ped: string, px: number, py: number, pz: number): { string }
@@ -732,6 +900,211 @@ local function all_world_peds(ped: string, px: number, py: number, pz: number): 
     return out
 end
 
+local sync_clock = 0.0
+local recruit_t = 0.0
+
+-- Returns true if the NPC was hit by a vehicle, took damage, ragdolled, or died:
+-- in all of these cases they must be immediately unfrozen & released so they can be run over / die naturally.
+local function guest_hurt_or_dead(h: string, g: GuestState?): boolean
+    if flag("ENTITY::IS_ENTITY_DEAD", h)
+        or flag("PED::IS_PED_RAGDOLL", h)
+        or flag("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE", h)
+    then
+        return true
+    end
+    local hp = health(h)
+    if hp ~= nil and g ~= nil and g.hp ~= nil and hp < (g.hp :: number) - 1 then
+        return true
+    end
+    return false
+end
+
+local function can_keep_guest(h: string, g: GuestState?): (boolean, boolean)
+    if not exists(h) then
+        return false, false
+    end
+    if guest_hurt_or_dead(h, g) then
+        return false, true
+    end
+    if in_vehicle(h) or is_attached_blocking(h) or flag("PED::IS_PED_SWIMMING", h) then
+        return false, false
+    end
+    return true, false
+end
+
+local function guest_broke_state(h: string, g: GuestState): boolean
+    if flag("ENTITY::IS_ENTITY_ATTACHED_TO_ANY_OBJECT", h)
+        or flag("PED::IS_PED_FLEEING", h)
+        or flag("PED::IS_PED_IN_MELEE_COMBAT", h)
+        or flag("PED::IS_PED_SHOOTING", h)
+        or flag("PED::IS_PED_RUNNING_MOBILE_PHONE_TASK", h)
+        or flag("TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION", h)
+        or flag("TASK::IS_PED_WALKING", h)
+        or flag("TASK::IS_PED_RUNNING", h)
+        or flag("TASK::IS_PED_SPRINTING", h)
+    then
+        return true
+    end
+    if g.posed and is_in_scenario(h) then
+        return true
+    end
+    return false
+end
+
+local function enforce_guest_lock(h: string, g: GuestState)
+    if flag("ENTITY::IS_ENTITY_ATTACHED_TO_ANY_OBJECT", h) then
+        call("ENTITY::DETACH_ENTITY", "h,b,b->", h, true, true)
+    end
+    if g.posed and is_in_scenario(h) then
+        call("PED::SET_PED_SHOULD_PLAY_IMMEDIATE_SCENARIO_EXIT", "h->", h)
+    end
+    lock_guest_state(h, true, g.posed)
+    call("TASK::CLEAR_PED_SECONDARY_TASK", "h->", h)
+    clear_tasks(h, true)
+    level_upright(h)
+    call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
+    if g.frozen then
+        call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
+    end
+    if g.posed then
+        call("TASK::TASK_STAND_STILL", "h,i32->", h, -1)
+        set_ik_enabled(h, false)
+    elseif sync_emote then
+        start_scenario(h, sync_emote.hash or DEFAULT_DANCE)
+    end
+end
+
+-- Fast, non-yielding round-robin guest maintenance (stays well under VISE's 120k step budget
+-- without ever blocking music, player input, or recruitment):
+-- * Always checks the closest nearby guests (<= 45m) + a rolling slice of 45 guests per tick.
+-- * Immediately unfreezes & releases any guest hit by a vehicle, hurt, ragdolled, or killed.
+-- * Freezes detached/settling guests once grounded, retries fallback poses, and blocks AI overrides.
+local watch_cursor = 1
+
+local function maintain_one_guest(h: string, g: GuestState, px: number?, py: number?, pz: number?, r2: number, drop_r2: number): boolean
+    local keep, hurt = can_keep_guest(h, g)
+    local d2 = g.d2 or 0
+    if keep and px then
+        local gx, gy, gz = coords(h)
+        if gx then
+            local dx, dy, dz = gx - px, (gy :: number) - (py :: number), (gz :: number) - (pz :: number)
+            d2 = dx * dx + dy * dy + dz * dz
+            g.d2 = d2
+            if current ~= nil and d2 > drop_r2 then
+                keep = false
+            end
+        else
+            keep = false
+        end
+    end
+    if not keep then
+        release_guest(h)
+        guests[h] = nil
+        if hurt then
+            injured_until[h] = sync_clock + 8.0
+        end
+        return false
+    end
+    if not g.frozen and sync_clock >= (g.freeze_at or 0) then
+        if not flag("ENTITY::IS_ENTITY_IN_AIR", h) or sync_clock >= (g.freeze_at or 0) + 1.2 then
+            level_upright(h)
+            call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
+            call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
+            g.frozen = true
+        end
+    end
+    if d2 <= 65 * 65 then
+        if guest_broke_state(h, g) then
+            enforce_guest_lock(h, g)
+        elseif g.posed then
+            set_ik_enabled(h, false)
+        end
+    end
+    if not g.posed and g.retry_pose and sync_clock >= (g.retry_at or 0) and d2 <= r2 and pose_usable(sync_emote) then
+        g.retry_at = sync_clock + RESCAN_INTERVAL
+        clear_tasks(h, true)
+        level_upright(h)
+        local ok, posed = start_on_guest(h, sync_emote)
+        if ok then
+            g.posed = posed
+            lock_guest_state(h, true, posed)
+            if posed then
+                g.retry_pose = false
+            end
+        end
+    end
+    return true
+end
+
+local function watch_guests(ped: string?)
+    local n = #guest_list
+    if n == 0 or not sync_emote then
+        return
+    end
+    local px, py, pz = nil, nil, nil
+    if ped then
+        px, py, pz = coords(ped)
+    end
+    local r2 = settings.sync_radius * settings.sync_radius
+    local drop_r = settings.sync_radius + 25
+    local drop_r2 = drop_r * drop_r
+    local near_r2 = 45 * 45
+
+    local checked: { [string]: boolean } = {}
+    local dropped = false
+
+    -- 1) Always check nearby visible guests (within 45m, up to 35 closest)
+    local near_done = 0
+    for _, h in ipairs(guest_list) do
+        local g = guests[h]
+        if g and (g.d2 or 0) <= near_r2 then
+            checked[h] = true
+            if not maintain_one_guest(h, g, px, py, pz, r2, drop_r2) then
+                dropped = true
+            end
+            near_done += 1
+            if near_done >= 35 then
+                break
+            end
+        end
+    end
+
+    -- 2) Rolling slice of 45 guests across the full crowd so all 500 guests stay fresh without lag
+    local batch = math.min(n, 45)
+    for _ = 1, batch do
+        if watch_cursor > n then
+            watch_cursor = 1
+        end
+        local h = guest_list[watch_cursor]
+        watch_cursor += 1
+        if h and not checked[h] then
+            local g = guests[h]
+            if g then
+                checked[h] = true
+                if not maintain_one_guest(h, g, px, py, pz, r2, drop_r2) then
+                    dropped = true
+                end
+            else
+                dropped = true
+            end
+        end
+    end
+
+    if dropped then
+        local kept = {}
+        for _, h in ipairs(guest_list) do
+            if guests[h] then
+                table.insert(kept, h)
+            end
+        end
+        guest_list = kept
+        ui.sync_count = #guest_list
+    end
+end
+
+-- Fast, non-yielding area rescan & recruitment:
+-- Recruits the closest 60 new NPCs immediately on frame 0; if more remain, schedules a quick
+-- follow-up pass (0.08s) so huge crowds (400+) fill in under half a second with zero stalls.
 local function recruit(ped: string)
     if not sync_emote then
         return
@@ -740,91 +1113,153 @@ local function recruit(ped: string)
     if not px then
         return
     end
+    for ih, until_t in pairs(injured_until) do
+        if sync_clock >= until_t then
+            injured_until[ih] = nil
+        end
+    end
     local r2 = settings.sync_radius * settings.sync_radius
-    local drop_r = settings.sync_radius + 25
-    local drop_r2 = drop_r * drop_r
-    -- forget guests that are gone, died or fell far behind while walking
+
+    -- Clean out any nil entries from guest_list
     local kept = {}
     for _, h in ipairs(guest_list) do
-        local keep = exists(h) and not flag("ENTITY::IS_ENTITY_DEAD", h)
-        if keep and current ~= nil then
-            local gx, gy, gz = coords(h)
-            if gx then
-                local dx, dy, dz = gx - px, (gy :: number) - py, (gz :: number) - (pz :: number)
-                if dx * dx + dy * dy + dz * dz > drop_r2 then
-                    release_guest(h)
-                    keep = false
-                end
-            end
-        end
-        if keep then
-            local g = guests[h]
-            -- Distant dummy peds can promote to full skeletons shortly after receiving a task:
-            -- retry the RDR2 pose once so they upgrade seamlessly from the GTA dance fallback.
-            if g and g.retry_pose and pose_usable(sync_emote) then
-                g.retry_pose = false
-                g.retried = true
-                clear_tasks(h, true)
-                local ok, posed = start_on_guest(h, sync_emote)
-                if ok then
-                    g.posed = posed
-                end
-            end
+        if guests[h] then
             table.insert(kept, h)
-        else
-            if guests[h] and guests[h].posed then
-                pose_stop(h)
-            end
-            guests[h] = nil
         end
     end
     guest_list = kept
 
-    local candidates = all_world_peds(ped, px, py :: number, pz :: number)
-    for _, h in ipairs(candidates) do
-        if #guest_list >= settings.sync_max then
-            break
-        end
-        if h ~= ped and not guests[h] and not flag("PED::IS_PED_A_PLAYER", h) and flag("PED::IS_PED_HUMAN", h) and not flag("ENTITY::IS_ENTITY_ATTACHED", h) and can_emote(h) then
+    -- Gather all eligible on-foot NPCs in range (skipping already-recruited guests immediately!)
+    local scanned = all_world_peds(ped, px, py :: number, pz :: number)
+    local candidates: { { h: string, d2: number } } = {}
+    for _, h in ipairs(scanned) do
+        if h ~= ped
+            and not guests[h]
+            and not (injured_until[h] and sync_clock < injured_until[h])
+            and not flag("PED::IS_PED_A_PLAYER", h)
+            and flag("PED::IS_PED_HUMAN", h)
+            and can_recruit_guest(h)
+        then
             local x, y, z = coords(h)
             if x then
                 local dx, dy, dz = x - px, (y :: number) - py, (z :: number) - (pz :: number)
-                if dx * dx + dy * dy + dz * dz <= r2 then
-                    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", h, true)
-                    call("PED::SET_PED_KEEP_TASK", "h,b->", h, true)
-                    clear_tasks(h, true)
-                    level_upright(h)
-                    local ok, posed = start_on_guest(h, sync_emote)
-                    if ok then
-                        guests[h] = { posed = posed, retry_pose = false, retried = false }
-                        table.insert(guest_list, h)
-                    else
-                        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", h, false)
-                        call("PED::SET_PED_KEEP_TASK", "h,b->", h, false)
-                    end
+                local d2 = dx * dx + dy * dy + dz * dz
+                if d2 <= r2 then
+                    table.insert(candidates, { h = h, d2 = d2 })
                 end
             end
+        end
+    end
+    table.sort(candidates, function(a, b)
+        return a.d2 < b.d2
+    end)
+
+    local recruited_now = 0
+    local MAX_PER_PASS = 60
+    for _, cand in ipairs(candidates) do
+        if recruited_now >= MAX_PER_PASS then
+            -- More NPCs still waiting in the area: grab the next batch almost immediately
+            recruit_t = math.max(recruit_t, RESCAN_INTERVAL - 0.08)
+            break
+        end
+        if #guest_list >= settings.sync_max then
+            -- If full, evict the farthest guest when a noticeably closer NPC is right next to us
+            local far_idx: number? = nil
+            local far_d2 = cand.d2 + 100
+            for gidx, gh in ipairs(guest_list) do
+                local gg = guests[gh]
+                local gd2 = if gg then (gg.d2 or 0) else 0
+                if gd2 > far_d2 then
+                    far_d2 = gd2
+                    far_idx = gidx
+                end
+            end
+            if not far_idx then
+                break
+            end
+            local evicted = table.remove(guest_list, far_idx :: number) :: string
+            release_guest(evicted)
+            guests[evicted] = nil
+        end
+        local h = cand.h
+        local was_attached_obj = flag("ENTITY::IS_ENTITY_ATTACHED_TO_ANY_OBJECT", h)
+        local in_scen = is_in_scenario(h)
+        lock_guest_state(h, true, pose_usable(sync_emote))
+        call("ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY", "h->", h)
+        if was_attached_obj then
+            call("ENTITY::DETACH_ENTITY", "h,b,b->", h, true, true)
+        end
+        if in_scen then
+            call("PED::SET_PED_SHOULD_PLAY_IMMEDIATE_SCENARIO_EXIT", "h->", h)
+        end
+        call("TASK::CLEAR_PED_SECONDARY_TASK", "h->", h)
+        clear_tasks(h, true)
+        local was_tilted = level_upright(h)
+        call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
+        local ok, posed = start_on_guest(h, sync_emote)
+        if ok then
+            local freeze_now = not was_attached_obj and not in_scen and not was_tilted and not flag("ENTITY::IS_ENTITY_IN_AIR", h)
+            if freeze_now then
+                call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
+            end
+            guests[h] = {
+                posed = posed,
+                retry_pose = false,
+                retry_at = 0,
+                frozen = freeze_now,
+                freeze_at = if freeze_now then 0 else sync_clock + 0.45,
+                hp = health(h),
+                d2 = cand.d2,
+            }
+            table.insert(guest_list, h)
+            recruited_now += 1
+        else
+            lock_guest_state(h, false, true)
         end
     end
     ui.sync_count = #guest_list
     if ui.sync_count ~= last_sync_logged then
         last_sync_logged = ui.sync_count
-        vise.log(TAG .. `sync: {ui.sync_count} dancing ({#candidates} world peds scanned)`)
+        vise.log(TAG .. `sync: {ui.sync_count} dancing ({#scanned} world peds scanned)`)
     end
 end
 
--- every guest switches to the new emote
+-- every guest switches to the new emote (closest first, batched every 60 guests)
 local function switch_guests(emote)
     sync_emote = emote
-    for _, h in ipairs(guest_list) do
-        if exists(h) then
+    local snap = table.clone(guest_list)
+    table.sort(snap, function(a, b)
+        local ga, gb = guests[a], guests[b]
+        return (if ga then (ga.d2 or 0) else 0) < (if gb then (gb.d2 or 0) else 0)
+    end)
+    for idx, h in ipairs(snap) do
+        if sync_emote ~= emote then
+            break
+        end
+        if guests[h] and exists(h) then
             local g = guests[h]
+            local was_frozen = if g then g.frozen == true else false
+            local freeze_at = if g then (g.freeze_at or 0) else 0
+            local hp = if g then g.hp else health(h)
+            local d2 = if g then g.d2 else 0
             if g and g.posed and not pose_usable(emote) then
                 pose_stop(h)
             end
             clear_tasks(h, true)
             local _, posed = start_on_guest(h, emote)
-            guests[h] = { posed = posed, retry_pose = false, retried = false }
+            lock_guest_state(h, true, posed)
+            guests[h] = {
+                posed = posed,
+                retry_pose = false,
+                retry_at = 0,
+                frozen = was_frozen,
+                freeze_at = freeze_at,
+                hp = hp,
+                d2 = d2,
+            }
+        end
+        if idx % 60 == 0 then
+            yield_tick()
         end
     end
 end
@@ -908,13 +1343,14 @@ local function do_play(emote, from_sync: boolean?)
         music_start(emote, x, y :: number, z :: number)
     end
 
-    if sync_on or (settings.party_auto and emote.party) then
-        if sync_emote ~= emote then
+    if sync_on or #guest_list > 0 or (settings.party_auto and emote.party) then
+        if sync_emote ~= emote or (not from_sync and #guest_list > 0) then
             switch_guests(emote)
         end
         sync_emote = emote
         if not from_sync then
             recruit(ped)
+            recruit_t = math.max(recruit_t, RESCAN_INTERVAL - 0.15)
         end
     end
 end
@@ -922,11 +1358,11 @@ end
 local function do_stop(everyone: boolean)
     local ped = player_ped()
     stop_player(ped)
-    if everyone or not sync_on then
-        end_sync()
+    if everyone or (not sync_on and #guest_list == 0) then
         music_stop()
+        end_sync(true)
     elseif music.emote and ped then
-        -- NPC sync goes on without you: the music stays with them
+        -- Synced NPCs keep dancing until manually unlocked (Y or Reset): music stays with them
         local x, y, z = coords(ped)
         if x then
             music.anchor = { x, y :: number, z :: number }
@@ -934,17 +1370,40 @@ local function do_stop(everyone: boolean)
     end
 end
 
+local function do_reset()
+    local ped = player_ped()
+    pose_stop(nil)
+    music_stop()
+    time_scale(1.0)
+    if ped then
+        set_ik_enabled(ped, true)
+        clear_walk(ped)
+        call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", ped, false)
+        clear_tasks(ped, true)
+        level_upright(ped)
+    end
+    current = nil
+    current_posed = false
+    walking = false
+    ui.walking = false
+    ui.playing = nil
+    end_sync(true)
+    toast("Reset: emote & NPC sync stopped")
+end
+
 local function do_sync()
     local ped = player_ped()
     if not ped then
         return
     end
-    if sync_on then
-        end_sync()
+    if sync_on or #guest_list > 0 then
         if not current then
             music_stop()
         end
-        toast("NPC sync: OFF")
+        end_sync(true)
+        if settings.show_hud then
+            toast("NPC sync: OFF")
+        end
         return
     end
     local emote = current or last_emote
@@ -961,7 +1420,10 @@ local function do_sync()
     end
     sync_emote = emote
     recruit(ped)
-    toast(`NPC sync: {ui.sync_count} dancing with you`)
+    recruit_t = math.max(recruit_t, RESCAN_INTERVAL - 0.15)
+    if settings.show_hud then
+        toast(`NPC sync: {ui.sync_count} dancing with you`)
+    end
 end
 
 local function do_walk(on: boolean)
@@ -1007,11 +1469,14 @@ local function do_fallback(h: string, clip: string, reason: string?)
     if g and g.posed and sync_emote then
         pose_stop(h)
         g.posed = false
-        if reason == "no_skel" and not g.retried then
+        if reason == "no_skel" or reason == "no_pass" or reason == "lost" or reason == "full" then
             g.retry_pose = true
+            g.retry_at = sync_clock + RESCAN_INTERVAL
         end
         if exists(h) then
             set_ik_enabled(h, true)
+            -- Clear TASK_STAND_STILL before starting fallback scenario so the NPC never freezes stiff
+            clear_tasks(h, true)
             start_scenario(h, sync_emote.hash or DEFAULT_DANCE)
         end
     end
@@ -1028,6 +1493,13 @@ vise.events.on("vi_emotes:pose_status", function(msg: any)
             vise.log(TAG .. "body animations: vi-emotes-pose " .. tostring(msg.version or "?"))
         end
         pose.ready = true
+        pose.music_ready = msg.music == "1"
+    elseif msg.cmd == "paused" then
+        local was = plugin_paused
+        plugin_paused = msg.value == "1"
+        if was and not plugin_paused then
+            resume_grace_t = 0.25
+        end
     elseif msg.cmd == "wheel" then
         local d = tonumber(msg.delta)
         if ui.wheel_open and d and d ~= 0 then
@@ -1049,11 +1521,12 @@ vise.events.on("vi_emotes:pose_status", function(msg: any)
                 end
             end
         end
-    elseif msg.cmd == "prepared" and msg.ok == "0" and type(msg.ped) == "string" and #msg.ped == 32 then
+    elseif (msg.cmd == "prepared" and msg.ok == "0" or msg.cmd == "lost") and type(msg.ped) == "string" and #msg.ped == 32 then
         local h = string.gsub(msg.ped, "%x%x", function(byte)
             return string.char(tonumber(byte, 16) :: number)
         end)
-        enqueue({ kind = "fallback", ped = h, clip = tostring(msg.clip or ""), reason = tostring(msg.reason or "") })
+        local rsn = if msg.cmd == "lost" then "lost" else tostring(msg.reason or "")
+        enqueue({ kind = "fallback", ped = h, clip = tostring(msg.clip or ""), reason = rsn })
     end
 end)
 
@@ -1080,8 +1553,8 @@ if MenuBridge then
     local ok, err = pcall(function()
         bridge = MenuBridge.new()
         main_page = bridge:add_menu("vi_emotes", "VI Emotes", "Emote wheel, music, and NPC sync")
-        main_page:add_action("stop", "Stop all", "Stop your emote, music, and all dancing NPCs.", function()
-            enqueue({ kind = "stop", everyone = true })
+        main_page:add_action("stop", "Reset / Unstuck (stop all)", "Unstuck player, stop emote, music, and release all synced NPCs.", function()
+            enqueue({ kind = "reset" })
         end)
         main_page:add_action("sync", "NPC sync (or press Y)", "Nearby NPCs dance your emote in sync with you.", function()
             enqueue({ kind = "sync" })
@@ -1114,6 +1587,10 @@ if MenuBridge then
             settings.slow_wheel = on
             save_settings()
         end)
+        main_page:add_toggle("show_hud", "Show status HUD", "Show bottom popup with active emote, dancing NPC count, and sync notifications.", settings.show_hud, function(on)
+            settings.show_hud = on
+            save_settings()
+        end)
         main_page:add_toggle("cancel_on_move", "Movement cancels emote", "A, S, D, SPACE stop the emote (W walks during traversal emotes).", settings.cancel_on_move, function(on)
             settings.cancel_on_move = on
             save_settings()
@@ -1143,8 +1620,9 @@ if MenuBridge then
             local page = bridge:add_menu(`vi_emotes_rdr_{p}`, `VI Emotes: {first}-{last}`, "")
             for i = first, last do
                 local emote = rdr_emotes[i]
+                local new_tag = if emote.is_new then "  [NEW]" else ""
                 local mark = if emote.walk then "  (W)" else ""
-                page:add_action(`e{i}`, emote.label .. mark, "", function()
+                page:add_action(`e{i}`, emote.label .. new_tag .. mark, "", function()
                     enqueue({ kind = "play", emote = emote })
                 end)
             end
@@ -1244,7 +1722,7 @@ local function pad_down(name: string): boolean
 end
 
 local function poll_pad_edges()
-    for _, btn in ipairs({ "LB", "RB", "B", "Y" }) do
+    for _, btn in ipairs({ "LB", "RB", "B", "X", "Y" }) do
         pad_prev[btn] = pad_now[btn] == true
         pad_now[btn] = pad_down(btn)
     end
@@ -1324,7 +1802,7 @@ local function open_wheel(open: boolean)
     wheel_scroll = 0
     if open then
         -- settle pad buttons so anything already held when opening does not trigger at once
-        for _, btn in ipairs({ "LB", "RB", "B", "Y" }) do
+        for _, btn in ipairs({ "LB", "RB", "B", "X", "Y" }) do
             local d = pad_down(btn)
             pad_now[btn] = d
             pad_prev[btn] = d
@@ -1340,6 +1818,15 @@ end
 
 local function wheel_input()
     poll_pad_edges()
+    if key_pressed("R") or pad_pressed("X") then
+        open_wheel(false)
+        wheel_cancelled = true
+        pose_stop(nil)
+        music_stop()
+        jobs = {}
+        enqueue({ kind = "reset" })
+        return
+    end
     if pad_pressed("B") then
         open_wheel(false)
         wheel_cancelled = true
@@ -1427,6 +1914,31 @@ vise.on_tick(function(dt: number)
         end
     end
 
+    -- Ignore gameplay keys/pad while the game is paused or right after closing the Pause Menu
+    -- so pressing B/Circle/ESC or navigating with WASD/stick never cancels the emote or jams the wheel.
+    if dt > 0.35 then
+        resume_grace_t = math.max(resume_grace_t, 0.25)
+    end
+    if is_game_paused() then
+        if ui.wheel_open then
+            open_wheel(false)
+        end
+        hold_down = false
+        hold_t = 0
+        move_t = 0
+        still_t = 0
+        resume_grace_t = 0.25
+        return
+    end
+    if resume_grace_t > 0 then
+        resume_grace_t -= step
+        hold_down = false
+        hold_t = 0
+        move_t = 0
+        still_t = 0
+        return
+    end
+
     if not ui.wheel_open and key_pressed(settings.sync_key) then
         enqueue({ kind = "sync" })
     end
@@ -1503,8 +2015,31 @@ end)
 -- Worker tick (runs natives, may wait)
 -- ---------------------------------------------------------------------------
 
+-- Dedicated non-yielding music tick (script thread only):
+-- When vi-emotes-pose.asi v1.0.4+ is loaded, its OS-level pause watcher reads GTA VI's live
+-- engine & audio pause flags directly so BOTH XAudio2 music and animations freeze instantly even
+-- while the game's script VM is suspended during the Pause Menu.
+vise.on_tick(function()
+    if not vise.native.available() then
+        return
+    end
+    if not pose.ready then
+        local ok_pf, pf = call("MISC::_GET_PAUSE_STATE_FLAGS", "->i32")
+        local ok_ft, ft = call("MISC::GET_FRAME_TIME", "->f32")
+        local paused_now = (ok_pf and type(pf) == "number" and pf ~= 0)
+            or (ok_ft and type(ft) == "number" and ft <= 0.0001)
+        if paused_now ~= game_paused then
+            set_pause_state(paused_now)
+        end
+    elseif game_paused then
+        set_pause_state(false)
+    end
+    if not is_game_paused() then
+        music_tick(player_ped())
+    end
+end)
+
 local check_t = 0.0
-local recruit_t = 0.0
 
 vise.on_tick(function(dt: number)
     if not vise.native.available() then
@@ -1526,12 +2061,15 @@ vise.on_tick(function(dt: number)
         end
     end
 
+    local processed = 0
     while #jobs > 0 do
         local job = table.remove(jobs, 1)
         if job.kind == "play" then
             do_play(job.emote)
         elseif job.kind == "stop" then
             do_stop(job.everyone == true)
+        elseif job.kind == "reset" then
+            do_reset()
         elseif job.kind == "sync" then
             do_sync()
         elseif job.kind == "walk" then
@@ -1543,10 +2081,16 @@ vise.on_tick(function(dt: number)
         elseif job.kind == "music_off" then
             music_stop()
         end
+        processed += 1
+        if processed % 40 == 0 and #jobs > 0 then
+            yield_tick()
+        end
     end
 
     local ped = player_ped()
-    music_tick(ped)
+    if is_game_paused() then
+        return
+    end
 
     if current and ped then
         current_t += step
@@ -1564,7 +2108,7 @@ vise.on_tick(function(dt: number)
     end
 
     check_t += step
-    if check_t >= 0.25 then
+    if check_t >= 0.15 then
         check_t = 0
         if current and ped then
             local hp = health(ped)
@@ -1574,12 +2118,16 @@ vise.on_tick(function(dt: number)
                 do_stop(false)
             end
         end
+        if sync_emote and #guest_list > 0 then
+            watch_guests(ped)
+        end
     end
+    sync_clock += step
     recruit_t += step
-    if recruit_t >= 0.75 then
+    if recruit_t >= RESCAN_INTERVAL then
         recruit_t = 0
-        if ped and sync_emote and (current or sync_on) then
-            recruit(ped) -- people walking up or streaming in join in
+        if ped and sync_emote and (current or sync_on or #guest_list > 0) then
+            recruit(ped) -- full-area rescan: newly spawned / arrived / unbusy NPCs join in sync
         end
     end
 end)
@@ -1594,6 +2142,7 @@ for _, font in ipairs({ "vi_emotes/fortnite/Fortnite.ttf", "vi_emotes/font.ttf" 
         fonts.title = vise.ui.load_font(font, 34)
         fonts.label = vise.ui.load_font(font, 22)
         fonts.small = vise.ui.load_font(font, 18)
+        fonts.badge = vise.ui.load_font(font, 13)
     end)
     if fonts.title then
         break
@@ -1682,6 +2231,16 @@ local function draw_wheel(vw: number, vh: number)
                         text_centered(x + s * 0.42, y + s * 0.40, "W", 1, 0.85, 0.3, alpha)
                     end)
                 end
+                if emote.is_new then
+                    with_font(fonts.badge or fonts.small, function()
+                        local bw, bh = vise.ui.measure_text("NEW")
+                        local pw, ph = bw + 10 * scale, bh + 4 * scale
+                        local bx = x
+                        local by = y - s * 0.46
+                        vise.ui.draw_rect(bx - pw / 2, by - ph / 2, pw, ph, 1.0, 0.84, 0.12, alpha * 0.96, 4 * scale)
+                        vise.ui.draw_text(bx - bw / 2, by - bh / 2, "NEW", 0.06, 0.07, 0.12, alpha)
+                    end)
+                end
             end
         end
     end
@@ -1704,8 +2263,11 @@ local function draw_wheel(vw: number, vh: number)
     with_font(fonts.small, function()
         local sync = if sync_on then "NPC SYNC ON" else "NPC SYNC"
         text_centered(cx, y0 + size + 22,
-            `1-8 / RIGHT STICK  SELECT     SCROLL / L1-R1 / , .  PAGE     0 / CIRCLE  CANCEL     {sync} ({settings.sync_key} / TRIANGLE)`,
+            `1-8 / RIGHT STICK  SELECT     SCROLL / L1-R1 / , .  PAGE     0 / CIRCLE  CANCEL`,
             0.85, 0.85, 0.9, 0.95)
+        text_centered(cx, y0 + size + 44,
+            `{sync} ({settings.sync_key} / TRIANGLE)     RESET / UNSTUCK (R / SQUARE)`,
+            0.95, 0.86, 0.55, 0.95)
     end)
 end
 
@@ -1719,14 +2281,16 @@ vise.ui.on_hud(function()
     end
     with_font(fonts.label, function()
         local lines = {}
-        if ui.playing then
-            local note = if ui.music_on then "   + MUSIC" else ""
-            local walk = if ui.walking then "   (WALKING)" else ""
-            table.insert(lines, `{string.upper(ui.playing)}{note}{walk}`)
-        end
-        if ui.sync_count > 0 then
-            local hint = if sync_on then `  ({settings.sync_key} to stop)` else ""
-            table.insert(lines, `NPC sync: {ui.sync_count} dancing{hint}`)
+        if settings.show_hud then
+            if ui.playing then
+                local note = if ui.music_on then "   + MUSIC" else ""
+                local walk = if ui.walking then "   (WALKING)" else ""
+                table.insert(lines, `{string.upper(ui.playing)}{note}{walk}`)
+            end
+            if ui.sync_count > 0 then
+                local hint = if sync_on then `  ({settings.sync_key} to stop)` else ""
+                table.insert(lines, `NPC sync: {ui.sync_count} dancing{hint}`)
+            end
         end
         if ui.toast_t > 0 and ui.toast ~= "" then
             table.insert(lines, ui.toast)
@@ -1750,6 +2314,7 @@ vise.on_unload(function(reason: string)
     if reason == "shutdown" then
         return
     end
+    set_pause_state(false)
     music_stop()
     pose_stop(nil)
     if ui.wheel_open then
