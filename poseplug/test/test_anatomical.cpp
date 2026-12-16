@@ -89,6 +89,53 @@ int main(int argc, char**)
                 const float cosine = std::fmin(1.0f, std::fabs(qdot(neutral.world[b], bind_world[b])));
                 if (2 * std::acos(cosine) * 57.29578f >= 0.1f) ++failures;
             }
+            // The mesh bind posture can have a different lumbar curve from the game's
+            // upright standing pose. Neutral imports must retain the latter, in either facing.
+            for (int reverse = 0; reverse < 2; ++reverse) {
+                auto live = skeleton.bind_rot;
+                const Q heading = axis_rotation({0, 0, 1}, reverse * 3.14159265f);
+                live[0] = mul(heading, live[0]);
+                live[3] = mul(mul(conj(bind_world[2]), axis_rotation({1, 0, 0}, 0.12f)), bind_world[3]);
+                std::vector<Q> expected_live(13);
+                for (int b = 0; b < 13; ++b)
+                    expected_live[b] = parents[b] < 0 ? live[b] : mul(expected_live[parents[b]], live[b]);
+                Retarget upright;
+                if (!upright.prepare(clip, skeleton)) return 1;
+                // This minimal axis-convention fixture has no separate calf joints.
+                upright.leg_length = len(positions[9] - positions[10]);
+                upright.configure_grounding(clip, skeleton, {}, live, skeleton.bind_pos);
+                if (!upright.used_live_idle) { std::puts("standing fixture rejected"); return 1; }
+                // Reusing calibration for a clip switch must not accumulate correction.
+                upright.configure_grounding(clip, skeleton, {}, live, skeleton.bind_pos);
+                upright.evaluate(clip, skeleton, 0, output, output_positions);
+                for (int b : {2, 3}) {
+                    const float cosine = std::fmin(1.0f, std::fabs(qdot(upright.world[b], expected_live[b])));
+                    const float error = 2 * std::acos(cosine) * 57.29578f;
+                    std::printf("standing spine convention %d, facing %d, bone %d: %.3f degrees\n",
+                                convention, reverse, b, error);
+                    failures += error >= 0.1f;
+                }
+                // Source bends must still animate relative to this neutral posture.
+                const Q bend = axis_rotation({1, 0, 0}, 0.18f);
+                const size_t offset = 3 + 2 * 4;
+                clip.data[offset] = bend.x; clip.data[offset + 1] = bend.y;
+                clip.data[offset + 2] = bend.z; clip.data[offset + 3] = bend.w;
+                upright.evaluate(clip, skeleton, 0, output, output_positions);
+                const Q expected_bend = mul(axis_rotation({reverse ? -1.0f : 1.0f, 0, 0}, 0.18f), expected_live[3]);
+                const float cosine = std::fmin(1.0f, std::fabs(qdot(upright.world[3], expected_bend)));
+                failures += 2 * std::acos(cosine) * 57.29578f >= 0.1f;
+                clip.data[offset] = clip.data[offset + 1] = clip.data[offset + 2] = 0;
+                clip.data[offset + 3] = 1;
+                // An incomplete live snapshot must fall back to the bind baseline.
+                Retarget incomplete;
+                if (!incomplete.prepare(clip, skeleton)) return 1;
+                incomplete.leg_length = upright.leg_length;
+                incomplete.configure_grounding(clip, skeleton, {}, live, skeleton.bind_pos, false);
+                incomplete.evaluate(clip, skeleton, 0, output, output_positions);
+                const Q fallback = mul(heading, bind_world[3]);
+                const float fallback_cos = std::fmin(1.0f, std::fabs(qdot(incomplete.world[3], fallback)));
+                failures += 2 * std::acos(fallback_cos) * 57.29578f >= 0.1f;
+            }
         }
     }
     return failures ? 1 : 0;

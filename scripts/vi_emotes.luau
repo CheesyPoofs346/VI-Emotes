@@ -24,6 +24,7 @@
 -- plugin (or if it cannot pose a ped) each emote falls back to a GTA dance.
 
 local RDR = require("vi_emotes_rdr")
+local has_icons, ICON_ATLAS = pcall(require, "vi_emotes_icons")
 local has_list, OLD_LIST = pcall(require, "vi_emotes_list")
 local has_fn, FN_LIST = false, nil
 
@@ -2388,6 +2389,19 @@ local function wrap2(s: string, max_w: number): { string }
 end
 
 -- The RDR2 mod's wheel: 512 px images, hub radius ~100, icons on the ring at radius 178.
+local function draw_emote_icon(emote, x, y, size, alpha)
+    local region = if has_icons then ICON_ATLAS.icons[emote.id] else nil
+    if region and vise.ui.push_clip_rect and vise.ui.pop_clip_rect then
+        local scale = size / ICON_ATLAS.tile
+        vise.ui.push_clip_rect(x, y, size, size)
+        local drawn = vise.ui.draw_image(region[1], x - region[2] * scale, y - region[3] * scale,
+            region[4] * scale, region[5] * scale, 1, 1, 1, alpha)
+        vise.ui.pop_clip_rect()
+        if drawn then return true end
+    end
+    return emote.icon ~= nil and vise.ui.draw_image(emote.icon, x, y, size, size, 1, 1, 1, alpha)
+end
+
 local function draw_wheel(vw: number, vh: number)
     local size = math.min(vw, vh) * 0.62
     local scale = size / 512
@@ -2415,7 +2429,7 @@ local function draw_wheel(vw: number, vh: number)
                 local sel = ui.slot == i
                 local s = if sel then icon * 1.12 else icon
                 local alpha = if sel then 1 else 0.72
-                local drawn = emote.icon ~= nil and vise.ui.draw_image(emote.icon, x - s / 2, y - s / 2, s, s, 1, 1, 1, alpha)
+                local drawn = draw_emote_icon(emote, x - s / 2, y - s / 2, s, alpha)
                 if not drawn then
                     with_font(fonts.small, function()
                         local lines = wrap2(string.upper(emote.label), 120 * scale)
