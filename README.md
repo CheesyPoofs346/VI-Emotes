@@ -19,13 +19,25 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 - **Full Keyboard + Mouse & Controller Support**: Fortnite-style mouse-wheel page switching, live in-game rebinding for both KB/Mouse and controller from the VISE menu, automatic vehicle-safe wheel toggle (off in vehicles by default so it never interferes with the car radio), plus native PlayStation (DualSense / DualShock) and Xbox controller bindings.
 - **Clean HUD & VISE Menu Integration** (`Insert > Extensions & Custom Menus > VI Emotes`): wheel slow-motion and bottom status/sync popups are off by default and toggleable in the menu.
 
-## Installation (From Release)
+## Installation
 
-1. Make sure you are running **VODKA 0.7.6+** or **larp-more-better 0.6.1+** with **VISE 0.6.2+**.
-2. Download from the [Releases](https://github.com/skicarver522/VI-Emotes/releases) page:
+### Step 1: Install VISE 0.6.2+ (Required)
+
+> **Important:** `vi-emotes-pose.asi` requires **VISE 0.6.2+** (ABI 1.7). Older VISE builds (ABI 1.6) will reject the pose plugin with `abi_mismatch` and fall back to basic GTA dances without custom animations.
+
+1. Close the game and download the latest **`VISE-Runner-Bundle-*-windows-x64.zip`** from **[letilav0/VISE Releases](https://github.com/letilav0/VISE/releases/latest)**.
+2. Extract the VISE zip to a temporary folder (do **not** extract it directly on top of your runner yet).
+3. Double-click **`Install-VISE.cmd`** and select your runner folder (**VODKA** or **larp / larp-more-better**):
+   - The installer automatically places VISE in the right directory (the **VODKA root folder**, or **`bin/`** inside **larp / larp-more-better**).
+   - If you also use **Kerosene**, pick the **Kerosene + VISE** option inside `Install-VISE.cmd` so both run cleanly through VISE's `ViceHook.dll` bridge (`Insert` = VISE Menu, `F4` = Kerosene).
+   - Keep VISE's `xinput1_4.dll` in place (do not overwrite it with another loader).
+
+### Step 2: Install VI Emotes
+
+1. Download from the [Releases](https://github.com/skicarver522/VI-Emotes/releases) page:
    - **Fresh install:** **`VI-Emotes-v1.1.1.zip`** (full package with all 118 emotes, audio, icons, and plugin).
    - **Already on v1.1:** **`VI-Emotes-v1.1.1-hotfix.zip`** (tiny script-only patch — just overwrite `scripts/`).
-3. Extract the archive directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`) so the files land in:
+2. Extract the archive directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`) so the files land in:
    ```
    plugins/vi-emotes-pose.asi
    scripts/vi_emotes.luau
@@ -36,7 +48,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
    scripts/vi_emotes/rdr/...
    scripts/vi_emotes/ui/...
    ```
-4. Launch the game. Look for `vi-emotes-pose: ready (..., xaudio2 music ready, pause watcher ready)` and `[VI Emotes] body animations: vi-emotes-pose 1.0.4` in `vise.log`.
+3. Launch the game. Look for `vi-emotes-pose: ready (..., xaudio2 music ready, pause watcher ready)` and `[VI Emotes] body animations: vi-emotes-pose 1.0.4` in `vise.log`.
 
 ## Controls
 
