@@ -551,6 +551,21 @@ struct Retarget {
                 }
             }
         }
+        if (clip.flags & kClipAnatomicalFrame) {
+            // A model's mesh bind pose is not necessarily its upright standing posture.
+            // Use the validated, unmodified idle snapshot for imported torso deltas. Keep
+            // the source bend/twist animation, and never calibrate from a crouch or an
+            // incomplete snapshot. Cached clip switches reuse the same idle snapshot.
+            const Q heading = qnorm(mul(basis, conj(bind_basis)));
+            for (size_t e = 0; e < clip.entries.size(); ++e) {
+                const Entry& en = clip.entries[e];
+                const int b = entry_bone(s, static_cast<int>(e));
+                if ((en.flags & kModeMask) != kAlignAxis || !(en.flags & kBindDelta) || b < 0)
+                    continue;
+                target[e] = used_live_idle ? idle_world_rot[b] : qnorm(mul(heading, bind_world_rot[b]));
+                axis_fix[e] = qnorm(mul(conj(basis), target[e]));
+            }
+        }
         if (!chosen_pos_bones.empty()) {
             pos_bones = chosen_pos_bones;
             pos_base.resize(pos_bones.size());
