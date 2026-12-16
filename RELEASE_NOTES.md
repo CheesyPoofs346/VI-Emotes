@@ -1,3 +1,11 @@
+# Recovered Fortnite audio overlay
+
+- Add 1,159 deduplicated emotes with recovered audio (1,277 catalog entries).
+- Add a reproducible GLB/OGG-to-VIAN/PCM importer with persistent source-ID and animation-fingerprint deduplication.
+- Add opt-in exact ground-contact scanning for imported clips.
+- Provide converted media and the rebuilt plugin as a release overlay; see docs/FORTNITE_IMPORT.md.
+- Offline validated; GTA VI runtime playback is unverified.
+
 ## VI Emotes v1.1
 
 Major update adding **3 new Fortnite emotes**, **sample-accurate Pause Menu sync (animation + music)**, a **Party Mode / NPC Sync overhaul**, a **Reset / Unstuck** button, and **VODKA 0.7.6 + VISE 0.6.2** compatibility.

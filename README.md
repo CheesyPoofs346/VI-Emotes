@@ -6,7 +6,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 
 ## Features
 
-- **118 Emotes (15 Wheel Pages)** retargeted onto GTA VI's live ped skeleton via a native C++20 pose engine (`vi-emotes-pose.asi`), including 3 new Fortnite emotes on Page 1 (**BIRDBRAIN**, **Miku Miku ni Shite Ageru**, and traversal **Peko Rap**).
+- **1,277 Emotes (160 Wheel Pages)**, including **1,159 deduplicated Fortnite 44.00 imports with recovered audio**, retargeted through the native C++20 pose engine.
 - **True Pause Menu Sync (Audio + Animation)**: built-in XAudio2 gapless intro+loop music engine with an OS-level GTA VI pause-state watcher — opening the Pause Menu freezes both the song and every dancing skeleton on the exact frame/sample and resumes in lockstep when unpaused.
 - **Walking / Traversal Emotes** (`W` or Left Stick): seamless phase-matched transitions between standing and moving clips with steady, slope-safe locomotion speed.
 - **Simulated Cloth & Expressions Sync**: hooks GTA VI's `cloth_job` (`0x048B0590`), `crExpressions` (`0x0435EC20`), `eval_pose` (`0x04DA5740`), and LOD `fast_pose_job` (`0x048AB040`) so clothing physics and muscle/roll helpers follow every emote cleanly.
@@ -35,6 +35,10 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
    scripts/vi_emotes/ui/...
    ```
 4. Launch the game. Look for `vi-emotes-pose: ready (..., xaudio2 music ready, pause watcher ready)` and `[VI Emotes] body animations: vi-emotes-pose 1.0.4` in `vise.log`.
+
+## Recovered Fortnite audio overlay
+
+See [installation, conversion, deduplication, and validation](docs/FORTNITE_IMPORT.md) for the additional emote pack.
 
 ## Controls
 
