@@ -25,7 +25,7 @@
 
 local RDR = require("vi_emotes_rdr")
 local has_list, OLD_LIST = pcall(require, "vi_emotes_list")
-local has_fn, FN_LIST = pcall(require, "vi_emotes_fortnite")
+local has_fn, FN_LIST = false, nil
 
 local has_bridge, MenuBridge = pcall(require, "menu_bridge")
 if not has_bridge then
@@ -190,6 +190,7 @@ for i, e in ipairs(RDR) do
         loop_s = tonumber(e.loop_s) or 0,
         walk = e.move == true,
         walk_speed = tonumber(e.move_speed) or 0,
+        move_pose = e.move_pose or (id .. "_move"),
         forward_only = e.forward_only ~= false,
         intro_wav = if e.intro_wav then RDR_DIR .. id .. "/intro.wav" else nil,
         loop_wav = if e.loop_wav then RDR_DIR .. id .. "/loop.wav" else nil,
@@ -1444,7 +1445,7 @@ local function do_walk(on: boolean)
         if not walk_mbr then
             prime_walk(ped, current.walk_speed)
         end
-        pose_play(ped, current.pose .. "_move", { keep_phase = "1" })
+        pose_play(ped, current.move_pose or (current.pose .. "_move"), { keep_phase = "1" })
     else
         walking = false
         ui.walking = false
@@ -1704,20 +1705,40 @@ if MenuBridge then
             main_page:set_label("max", max_label())
         end)
 
-        -- the emotes, 20 to a page
+        -- Reuse 20 actions: eagerly registering 1,277 entries exceeds the VM budget.
         local per = 20
-        for p = 1, math.ceil(#rdr_emotes / per) do
-            local first, last = (p - 1) * per + 1, math.min(p * per, #rdr_emotes)
-            local page = bridge:add_menu(`vi_emotes_rdr_{p}`, `VI Emotes: {first}-{last}`, "")
-            for i = first, last do
-                local emote = rdr_emotes[i]
-                local new_tag = if emote.is_new then "  [NEW]" else ""
-                local mark = if emote.walk then "  (W)" else ""
-                page:add_action(`e{i}`, emote.label .. new_tag .. mark, "", function()
-                    enqueue({ kind = "play", emote = emote })
-                end)
+        local menu_page = 1
+        local menu_pages = math.ceil(#rdr_emotes / per)
+        local page = bridge:add_menu("vi_emotes_rdr", "VI Emotes: Browse", "Browse all emotes, 20 at a time")
+        local function update_browser()
+            for slot = 1, per do
+                local emote = rdr_emotes[(menu_page - 1) * per + slot]
+                local label = "(empty)"
+                if emote then
+                    label = emote.label .. (if emote.is_new then "  [NEW]" else "") .. (if emote.walk then "  (W)" else "")
+                end
+                page:set_label(`e{slot}`, label)
             end
+            page:set_label("previous", `Previous page ({menu_page}/{menu_pages})`)
+            page:set_label("next", `Next page ({menu_page}/{menu_pages})`)
         end
+        page:add_action("previous", "Previous page", "", function()
+            menu_page = (menu_page - 2) % menu_pages + 1
+            update_browser()
+        end)
+        page:add_action("next", "Next page", "", function()
+            menu_page = menu_page % menu_pages + 1
+            update_browser()
+        end)
+        for slot = 1, per do
+            page:add_action(`e{slot}`, "Loading emote", "", function()
+                local emote = rdr_emotes[(menu_page - 1) * per + slot]
+                if emote then
+                    enqueue({ kind = "play", emote = emote })
+                end
+            end)
+        end
+        update_browser()
         bridge:sync(true)
     end)
     if not ok then
@@ -1965,14 +1986,15 @@ local function wheel_input()
 end
 
 -- "forward" (W, or the left stick) and "other" moves (A, S, D, SPACE)
-local function move_keys(): (boolean, boolean)
+local function move_keys(): (boolean, boolean, boolean)
     local fwd = key_down("W")
-    local other = key_down("A") or key_down("S") or key_down("D") or key_down("SPACE")
+    local other = key_down("A") or key_down("S") or key_down("D")
+    local jump = key_down("SPACE")
     local lx, ly = pad_axis("LX"), pad_axis("LY")
-    if lx * lx + ly * ly > 0.25 then
+    if lx * lx + ly * ly > 0.04 then
         fwd = true -- the stick walks the way it points, like Fortnite
     end
-    return fwd, other
+    return fwd, other, jump
 end
 
 local move_t = 0.0
@@ -2160,12 +2182,12 @@ vise.on_tick(function(dt: number)
 
     if not current then
         walk_asked = false
-    elseif settings.cancel_on_move and not ui.wheel_open then
-        local fwd, other = move_keys()
+    elseif not ui.wheel_open then
+        local fwd, other, jump = move_keys()
         local can_walk = current.walk and current_posed
-        if other and (not can_walk or current.forward_only) then
+        if jump or (other and can_walk and current.forward_only) then
             ask_stop()
-        elseif fwd and not can_walk then
+        elseif (fwd or other) and not can_walk and settings.cancel_on_move then
             ask_stop()
         elseif (fwd or other) and can_walk then
             move_t = 0

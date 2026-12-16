@@ -1869,7 +1869,7 @@ void VISE_CALL on_event(void*, vise_str_view_t, vise_str_view_t payload)
     const std::string_view json(payload.data ? payload.data : "", payload.len);
     const std::string cmd = json_str(json, "cmd");
     if (cmd == "hello") {
-        status(R"({"cmd":"ready","version":"1.0.4","music":"1"})");
+        status(R"({"cmd":"ready","version":"1.0.6","music":"1"})");
         return;
     }
     if (cmd == "pause") {
@@ -2191,7 +2191,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return st;
     if (g.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto st = vise::fill_info(info, "vi-emotes-pose", "1.0.4", "VI Emotes"); st != VISE_OK)
+    if (const auto st = vise::fill_info(info, "vi-emotes-pose", "1.0.6", "VI Emotes"); st != VISE_OK)
         return st;
     g.host = api;
     g.self_pid = GetCurrentProcessId();

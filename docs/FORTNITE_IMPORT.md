@@ -1,35 +1,27 @@
 # Recovered Fortnite audio emotes
 
-This update adds **1,159 emotes**, bringing the catalog to **1,277 entries / 160 wheel pages**. The original 118 entries stay first. New entries have converted body/finger animation and recovered audio. They use stationary playback and the wheel's label fallback (the archive contains no icons).
+The release adds 1,158 recovered Fortnite emotes with audio to the original 118-entry catalog. There are 1,276 entries across 160 wheel pages. The full release ZIP includes the plugin and every catalog animation/audio file.
 
-## Install the overlay
+The importer samples GLB animation at 30 FPS, evaluates parent scale and joint hierarchy, converts coordinates and bone axes, and retargets body/finger tracks through the native pose engine. Recovered audio is mixed to mono 24 kHz, 16-bit PCM WAV. The 160 confirmed imported traversal emotes support game locomotion while preserving animation phase; other imports remain stationary. Existing normalized labels, IDs, source aliases, and animation fingerprints prevent duplicate entries.
 
-1. Install the upstream **VI Emotes v1.1.1** release normally.
-2. Download the [Fortnite audio overlay](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-audio-2026-12-16).
-3. Extract the overlay into the same VODKA/VISE root, merging `scripts/` and replacing `plugins/vi-emotes-pose.asi`.
-4. Restart the game/VISE. The new entries follow the original catalog.
+Source extraction failures and audio-only recoveries are excluded. Three imported entries contain partial recovered audio. Props, meshes, facial effects, and original Fortnite visual effects are outside this animation/audio collection.
 
-The overlay contains the complete updated catalog, the rebuilt pose plugin, and only the new animation/audio media. The native plugin adds opt-in full-frame ground-contact sampling for the imported clips (`kClipExactGround`, VIAN flag bit 1). Existing VIAN flags remain compatible. Complete ground scanning runs during retarget setup.
+## Rebuild an import
 
-## Import reproducibly
-
-Requires Python 3.11+, the pinned NumPy dependency, FFmpeg on PATH, and the recovered GLB/OGG ZIP from FortnitePorting **v4.3.10 / Fortnite 44.00**.
+Install the pinned dependencies from `converter/requirements-fortnite.txt` and have FFmpeg available. Use relative input/output locations:
 
 ```powershell
-python -m pip install -r converter/requirements-fortnite.txt
-python converter/fortnite_archive_to_vian.py C:/path/Fortnite-Emotes.zip --repo . --output C:/path/overlay
-python converter/validate_fortnite_import.py C:/path/overlay
+python converter/fortnite_archive_to_vian.py Fortnite-Emotes.zip --repo . --output overlay
+python converter/validate_fortnite_import.py overlay
 python -m unittest discover -s converter -p test_fortnite_archive.py
 ```
 
-The importer samples glTF channels at 30 FPS, evaluates the source hierarchy including parent scale, transforms Y-up to RAGE's Z-up, maps body/finger joints to the existing native bone tags, and converts source bone axes to the engine's X-axis convention. Head-chain variants are supported. Clip duration includes the last GLB keyframe. Intro/loop metadata comes from the source timing file.
+The importer supports the split catalog used by the full release. Each module stays below VISE's default source limit. The 20-action menu browser avoids the large-catalog initialization budget failure. Mojibake name repair removes one duplicate Miku entry while retaining the original working clip.
 
-Audio cue offsets and loop flags are mixed into mono 24 kHz / 16-bit PCM WAV, which the existing native XAudio player supports. Intro and loop portions use the engine's existing media layout. Multiple cues can reference the same archived OGG.
+## Validation
 
-Existing normalized labels and IDs win. Imported source IDs and animation fingerprints are stored in catalog entries so later runs skip renamed matches and identical animation data. Rerunning this archive adds zero entries. The overlay's `import-report.json` records additions and exclusions.
+All imported VIAN files and 1,806 imported WAV files passed format, finite-pose, quaternion, reference, and duplicate checks. Offline native checks cover alternate bone-axis conventions, grounding, and loop seams. The mod starts in-game and sample original emote animation/audio playback was observed. Each imported clip has not been individually playtested, and NPC performance/audio synchronization remain subject to gameplay testing.
 
-## Validation and limits
+## Retargeting revision 1.0.6
 
-All 1,159 imported clips and 1,806 WAV files pass format, finite-pose, quaternion, media-reference, and duplicate checks. Unit tests cover scaled hierarchy evaluation, interpolation, coordinate conventions, and Unicode name normalization. Native retargeting checks cover representative clips, long clips, and alternate head chains under three target bone-axis conventions.
-
-Game behavior, NPC performance, and audio synchronization have not been verified in GTA VI. The archive provides skeletal animation and audio; Fortnite character meshes, props, facial animation, and effects are not included. Original source extraction failures and audio-only recoveries cannot become playable entries. Three imported emotes have incomplete recovered audio; their available tracks are included and identified in the import report.
+Imported VIAN clips set the anatomical-frame flag (bit 2). Conversion removes each source bone's complete bind rotation and constructs a longitudinal/forward reference frame. The native engine calibrates that frame to the target skeleton's bind rotation, including roll and pelvis/spine landmarks on separate branches. Live facing includes the clip body basis. Original clip flags and the original retargeting path remain compatible. Regenerated clips require the matching 1.0.6 plugin.
