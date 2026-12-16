@@ -105,6 +105,16 @@ inline Q from_columns(V3 c0, V3 c1, V3 c2)
     return qnorm(q);
 }
 
+inline Q anatomical_frame(V3 direction, V3 forward, V3 up)
+{
+    const V3 x = norm(direction);
+    V3 y = forward - x * dot(forward, x);
+    if (len(y) < 1e-5f)
+        y = up - x * dot(up, x);
+    y = norm(y);
+    return from_columns(x, y, norm(cross(x, y)));
+}
+
 inline uint32_t joaat(const char* s)
 {
     uint32_t h = 0;
@@ -126,8 +136,8 @@ inline uint32_t joaat(const char* s)
 // .vian clip
 // ---------------------------------------------------------------------------------------------
 
-enum : uint32_t { kAlignNone = 0, kAlignChild = 1, kAlignParent = 2, kAlignAxis = 3, kModeMask = 3, kPelvis = 4 };
-enum : uint32_t { kClipMetres = 1, kClipExactGround = 2 };
+enum : uint32_t { kAlignNone = 0, kAlignChild = 1, kAlignParent = 2, kAlignAxis = 3, kModeMask = 3, kPelvis = 4, kBindDelta = 8 };
+enum : uint32_t { kClipMetres = 1, kClipExactGround = 2, kClipAnatomicalFrame = 4 };
 
 struct Entry {
     uint32_t tag = 0;
@@ -527,7 +537,7 @@ struct Retarget {
                 // Snap to exact model-space forward (+Y or -Y relative to bind_basis) so the
                 // emote faces where the ped is looking without baking idle shoulder twist or
                 // mid-turn yaw into walking emotes (which causes sideways foot-sliding).
-                const V3 bind_fwd = norm(rotate(bind_basis, V3{0, 1, 0}));
+                const V3 bind_fwd = norm(rotate(mul(bind_basis, clip.body), V3{0, 1, 0}));
                 if (len(bind_fwd) > 0.5f && dot(live_fwd, bind_fwd) < 0.0f) {
                     const Q flip180{up_axis.x, up_axis.y, up_axis.z, 0.0f};
                     basis = qnorm(mul(flip180, bind_basis));
@@ -691,6 +701,35 @@ struct Retarget {
                 continue;
             const uint32_t mode = en.flags & kModeMask;
             if (mode == kAlignAxis) {
+                if (clip.flags & kClipAnatomicalFrame) {
+                    if (en.flags & kBindDelta) {
+                        // Torso motion is relative to the source rest pose. Preserve the taller
+                        // target's own neutral spine curve rather than transplanting source posture.
+                        fix[e] = qnorm(mul(conj(basis), bind_world_rot[b]));
+                        fix_set[e] = 1;
+                        target[e] = bind_world_rot[b];
+                        continue;
+                    }
+                    // Imported frames remove the source bind twist. Calibrate both target axes,
+                    // including pelvis/spine landmarks on separate branches of the game rig.
+                    int c = -1, p = -1;
+                    for (int ce = en.child_entry, guard = 0; ce >= 0 && guard < 64; ce = clip.entries[ce].child_entry, ++guard)
+                        if ((c = entry_bone(s, ce)) >= 0) break;
+                    for (int pe = en.parent_entry, guard = 0; pe >= 0 && guard < 64; pe = clip.entries[pe].parent_entry, ++guard)
+                        if ((p = entry_bone(s, pe)) >= 0) break;
+                    V3 direction = rotate(bind_world_rot[b], V3{1, 0, 0});
+                    if (c >= 0 && len(bind_world_pos[c] - bind_world_pos[b]) > 1e-5f)
+                        direction = bind_world_pos[c] - bind_world_pos[b];
+                    else if (p >= 0 && len(bind_world_pos[b] - bind_world_pos[p]) > 1e-5f)
+                        direction = bind_world_pos[b] - bind_world_pos[p];
+                    const Q body_frame = qnorm(mul(bind_basis, clip.body));
+                    const Q reference = anatomical_frame(direction, rotate(body_frame, V3{0, 1, 0}),
+                                                        rotate(body_frame, V3{0, 0, 1}));
+                    fix[e] = qnorm(mul(conj(reference), bind_world_rot[b]));
+                    fix_set[e] = 1;
+                    target[e] = qnorm(mul(basis, fix[e]));
+                    continue;
+                }
                 // The clip bone points along en.dir in its own frame. Find the game bone's own
                 // direction to the nearest mapped bone down the clip's chain, and turn it onto dir.
                 int c = -1;

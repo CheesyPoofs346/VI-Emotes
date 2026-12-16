@@ -1,11 +1,11 @@
 """Validate an imported overlay before packaging it (stdlib + numpy)."""
 import argparse,json,pathlib,re,struct,wave
 import numpy as np
-from fortnite_archive_to_vian import norm
+from fortnite_archive_to_vian import norm,read_catalog
 
 def validate(output):
     output=pathlib.Path(output);report=json.loads((output/'import-report.json').read_text(encoding='utf-8'))
-    text=(output/'scripts/lib/vi_emotes_rdr.luau').read_text(encoding='utf-8')
+    text=read_catalog(output/'scripts/lib/vi_emotes_rdr.luau')
     ids=re.findall(r'\bid\s*=\s*"([^"]+)"',text)
     assert len(ids)==len(set(ids)), 'Duplicate catalog ID'
     labels=[json.loads('"'+x+'"')for x in re.findall(r'\blabel\s*=\s*"((?:\\.|[^"\\])*)"',text)]
@@ -16,7 +16,7 @@ def validate(output):
     for r in report['added']:
         p=output/'scripts/vi_emotes/poses'/f"{r['id']}.vian";b=p.read_bytes()
         assert b[:4]==b'VIAN';version,fps,frames,bones,loops,start,flags=struct.unpack_from('<IfIIIII',b,4)
-        assert version==3 and fps==30 and frames==r['frames'] and 0<=start<frames and 0<bones<256 and flags==3
+        assert version==3 and fps==30 and frames==r['frames'] and 0<=start<frames and 0<bones<256 and flags in (3,7)
         offset=68+bones*32;stride=3+bones*4
         assert len(b)==offset+frames*stride*4
         a=np.frombuffer(b,dtype='<f4',offset=offset).reshape(frames,stride)
