@@ -39,7 +39,7 @@ local UI_DIR = "vi_emotes/ui/"
 local RDR_DIR = "vi_emotes/rdr/"
 local FN_DIR = "vi_emotes/fortnite/"
 local MUSIC_DIR = "vi_emotes/music/"
-local SETTINGS_VERSION = 7
+local SETTINGS_VERSION = 8
 local MUSIC_GAIN = 0.55       -- overall music level (the menu volume multiplies this)
 local WALK_SPEED = 1.4        -- metres a second of GTA's walk (move rate 1)
 local DEFAULT_DANCE = 0xAF92DD46 -- stand_dance_techno_high: stand-in when there is no body animation
@@ -64,6 +64,7 @@ local DEFAULTS = {
     ui_sounds = true,        -- wheel tick / open / play sounds
     slow_wheel = false,      -- slow motion while the wheel is open (off by default)
     show_hud = false,        -- bottom status banner showing active emote and dancing NPC count
+    wheel_in_vehicle = false,-- allow opening the emote wheel inside vehicles (off by default to keep car radio clean)
     extra_pages = false,     -- also the GTA dances and the Fortnite-track pages of the first versions
 }
 
@@ -103,6 +104,10 @@ local function load_settings()
         if version < 7 then
             -- version 7 hides the bottom active-emote / NPC-count status banner by default
             settings.show_hud = false
+        end
+        if version < 8 then
+            -- version 8 disables the emote wheel inside vehicles by default (avoids car radio conflicts)
+            settings.wheel_in_vehicle = false
         end
     end
     settings.sync_radius = math.clamp(math.floor(settings.sync_radius), 10, 500)
@@ -363,8 +368,8 @@ local function health(h: string): number?
     return nil
 end
 
-local function in_vehicle(h: string): boolean
-    local ok, r = call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", h, false, false, false)
+local function in_vehicle(h: string, at_get_in: boolean?): boolean
+    local ok, r = call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", h, at_get_in == true, false, false)
     return ok and r == true
 end
 
@@ -1549,6 +1554,82 @@ local function volume_label(): string
     return `Music volume: {math.floor(settings.music_volume * 100 + 0.5)}%  (press for +25%)`
 end
 
+local PAD_BTN_LABELS: { [string]: string } = {
+    DPAD_LEFT = "D-Pad Left",
+    DPAD_RIGHT = "D-Pad Right",
+    DPAD_UP = "D-Pad Up",
+    DPAD_DOWN = "D-Pad Down",
+    LB = "LB / L1",
+    RB = "RB / R1",
+    LT = "LT / L2",
+    RT = "RT / R2",
+    LS = "LS / L3",
+    RS = "RS / R3",
+    BACK = "Select / Share",
+    TOUCHPAD = "Touchpad",
+    A = "A / Cross",
+    B = "B / Circle",
+    X = "X / Square",
+    Y = "Y / Triangle",
+}
+
+local REBIND_KB_KEYS: { string } = {
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "TAB", "CAPS", "LSHIFT", "RSHIFT", "LCTRL", "RCTRL", "LALT", "RALT",
+    "MMB", "MOUSE4", "MOUSE5",
+    "NUM0", "NUM1", "NUM2", "NUM3", "NUM4", "NUM5", "NUM6", "NUM7", "NUM8", "NUM9",
+    "GRAVE", "MINUS", "EQUALS", "LBRACKET", "RBRACKET", "SEMICOLON", "APOSTROPHE",
+    "COMMA", "PERIOD", "SLASH", "BACKSLASH", "HOME", "END", "DELETE", "PAGEUP", "PAGEDOWN",
+}
+
+local REBIND_PAD_BTNS: { string } = {
+    "DPAD_LEFT", "DPAD_RIGHT", "DPAD_UP", "DPAD_DOWN",
+    "LB", "RB", "LT", "RT", "LS", "RS",
+    "BACK", "TOUCHPAD", "X", "Y", "B", "A",
+}
+
+local rebind_mode: string? = nil -- "kb" or "pad"
+local rebind_t = 0.0
+local rebind_arm_t = 0.0
+local rebind_cooldown_t = 0.0
+
+local function kb_bind_label(): string
+    if rebind_mode == "kb" then
+        return "Wheel key (KB/Mouse): [PRESS ANY KEY...]"
+    end
+    return `Wheel key (KB/Mouse): {settings.wheel_key}`
+end
+
+local function pad_bind_label(): string
+    if rebind_mode == "pad" then
+        return "Wheel button (Pad): [PRESS PAD BUTTON...]"
+    end
+    local pretty = PAD_BTN_LABELS[settings.pad_button] or settings.pad_button
+    return `Wheel button (Pad): {pretty}`
+end
+
+local function refresh_bind_labels()
+    if main_page then
+        main_page:set_label("bind_kb", kb_bind_label())
+        main_page:set_label("bind_pad", pad_bind_label())
+    end
+end
+
+local function start_rebind(mode: string)
+    rebind_mode = mode
+    rebind_t = 8.0
+    rebind_arm_t = 0.35
+    refresh_bind_labels()
+    if mode == "kb" then
+        toast("Press any keyboard/mouse key for wheel (ESC cancels, BACKSPACE = B)")
+    else
+        toast("Press any controller button for wheel (ESC cancels, BACKSPACE = D-Pad Left)")
+    end
+end
+
 if MenuBridge then
     local ok, err = pcall(function()
         bridge = MenuBridge.new()
@@ -1590,6 +1671,16 @@ if MenuBridge then
         main_page:add_toggle("show_hud", "Show status HUD", "Show bottom popup with active emote, dancing NPC count, and sync notifications.", settings.show_hud, function(on)
             settings.show_hud = on
             save_settings()
+        end)
+        main_page:add_toggle("wheel_in_vehicle", "Wheel in vehicles", "Allow opening the emote wheel while inside vehicles (off by default so it does not interfere with the car radio).", settings.wheel_in_vehicle, function(on)
+            settings.wheel_in_vehicle = on
+            save_settings()
+        end)
+        main_page:add_action("bind_kb", kb_bind_label(), "Press Enter, then press any keyboard or mouse button (ESC cancels, BACKSPACE resets to B).", function()
+            start_rebind("kb")
+        end)
+        main_page:add_action("bind_pad", pad_bind_label(), "Press Enter, then press any controller button (ESC cancels, BACKSPACE resets to D-Pad Left).", function()
+            start_rebind("pad")
         end)
         main_page:add_toggle("cancel_on_move", "Movement cancels emote", "A, S, D, SPACE stop the emote (W walks during traversal emotes).", settings.cancel_on_move, function(on)
             settings.cancel_on_move = on
@@ -1659,6 +1750,8 @@ local GAME_PAD_BTNS: { [string]: { number } } = {
     Y = { 0xD596CFB0, 0x771D6E13, 0x7C0162C0 },
     LB = { 0xCBD5B26E, 0xE624C062, 0xE885EF16 },
     RB = { 0x110AD1D2, 0x91E9231C, 0x17BEC168 },
+    LS = { 0xDB096B85 },
+    RS = { 0x7F8D09B8 },
 }
 
 local GAME_PAD_AXES: { [string]: { hashes: { number }, invert: boolean } } = {
@@ -1818,7 +1911,9 @@ end
 
 local function wheel_input()
     poll_pad_edges()
-    if key_pressed("R") or pad_pressed("X") then
+    local reset_kb = settings.wheel_key ~= "R" and key_pressed("R")
+    local reset_pad = settings.pad_button ~= "X" and pad_pressed("X")
+    if reset_kb or reset_pad then
         open_wheel(false)
         wheel_cancelled = true
         pose_stop(nil)
@@ -1827,12 +1922,12 @@ local function wheel_input()
         enqueue({ kind = "reset" })
         return
     end
-    if pad_pressed("B") then
+    if settings.pad_button ~= "B" and pad_pressed("B") then
         open_wheel(false)
         wheel_cancelled = true
         return
     end
-    if pad_pressed("Y") then
+    if settings.pad_button ~= "Y" and pad_pressed("Y") then
         enqueue({ kind = "sync" })
     end
     if wheel_scroll ~= 0 then
@@ -1840,10 +1935,10 @@ local function wheel_input()
         change_page(-wheel_scroll)
         wheel_scroll = 0
     end
-    if key_pressed("COMMA") or key_pressed("PAGEUP") or pad_pressed("LB") then
+    if key_pressed("COMMA") or key_pressed("PAGEUP") or (settings.pad_button ~= "LB" and pad_pressed("LB")) then
         change_page(-1)
     end
-    if key_pressed("PERIOD") or key_pressed("PAGEDOWN") or pad_pressed("RB") then
+    if key_pressed("PERIOD") or key_pressed("PAGEDOWN") or (settings.pad_button ~= "RB" and pad_pressed("RB")) then
         change_page(1)
     end
     local n = page_slots()
@@ -1898,10 +1993,22 @@ vise.on_tick(function(dt: number)
     if ui.toast_t > 0 then
         ui.toast_t -= step
     end
+    local wheel_blocked_vehicle = false
+    if not settings.wheel_in_vehicle and vise.native.available() then
+        local ped = player_ped()
+        if ped and in_vehicle(ped, true) then
+            wheel_blocked_vehicle = true
+        end
+    end
+
     if block_grace_t > 0 then
-        block_grace_t -= step
-        if not ui.wheel_open then
-            block_wheel_controls()
+        if wheel_blocked_vehicle then
+            block_grace_t = 0
+        else
+            block_grace_t -= step
+            if not ui.wheel_open then
+                block_wheel_controls()
+            end
         end
     end
 
@@ -1939,44 +2046,114 @@ vise.on_tick(function(dt: number)
         return
     end
 
-    if not ui.wheel_open and key_pressed(settings.sync_key) then
+    if rebind_mode ~= nil then
+        if ui.wheel_open then
+            open_wheel(false)
+        end
+        hold_down = false
+        hold_t = 0
+        rebind_t -= step
+        if rebind_arm_t > 0 then
+            rebind_arm_t -= step
+        elseif key_pressed("ESC") or rebind_t <= 0 then
+            rebind_mode = nil
+            rebind_cooldown_t = 0.25
+            refresh_bind_labels()
+            toast("Keybind change cancelled")
+        elseif key_pressed("BACKSPACE") then
+            if rebind_mode == "kb" then
+                settings.wheel_key = DEFAULTS.wheel_key
+                toast("Wheel key reset to " .. settings.wheel_key)
+            else
+                settings.pad_button = DEFAULTS.pad_button
+                toast("Wheel button reset to " .. (PAD_BTN_LABELS[settings.pad_button] or settings.pad_button))
+            end
+            save_settings()
+            rebind_mode = nil
+            rebind_cooldown_t = 0.35
+            refresh_bind_labels()
+        elseif rebind_mode == "kb" then
+            for _, k in ipairs(REBIND_KB_KEYS) do
+                if key_pressed(k) then
+                    settings.wheel_key = k
+                    save_settings()
+                    rebind_mode = nil
+                    rebind_cooldown_t = 0.35
+                    refresh_bind_labels()
+                    toast("Wheel key set to: " .. k)
+                    break
+                end
+            end
+        elseif rebind_mode == "pad" then
+            for _, btn in ipairs(REBIND_PAD_BTNS) do
+                if pad_down(btn) then
+                    settings.pad_button = btn
+                    save_settings()
+                    rebind_mode = nil
+                    rebind_cooldown_t = 0.35
+                    refresh_bind_labels()
+                    toast("Wheel button set to: " .. (PAD_BTN_LABELS[btn] or btn))
+                    break
+                end
+            end
+        end
+        return
+    end
+    if rebind_cooldown_t > 0 then
+        rebind_cooldown_t -= step
+        hold_down = false
+        hold_t = 0
+        return
+    end
+
+    if not ui.wheel_open and settings.wheel_key ~= settings.sync_key and key_pressed(settings.sync_key) then
         enqueue({ kind = "sync" })
     end
 
-    local down = key_down(settings.wheel_key) or pad_down(settings.pad_button)
-    if down then
-        if not hold_down then
-            hold_down = true
-            hold_t = 0
-            wheel_cancelled = false
-        end
-        hold_t += step
-        if not ui.wheel_open and not wheel_cancelled and hold_t >= HOLD_OPEN_S then
-            open_wheel(true)
-            ui.slot = nil
-            ui_sound("open")
-        end
-        if ui.wheel_open then
-            wheel_input()
-        end
-    elseif hold_down then
-        hold_down = false
+    if wheel_blocked_vehicle then
         if ui.wheel_open then
             open_wheel(false)
-            local page = pages[ui.page]
-            local emote = if page and ui.slot then page.emotes[ui.slot] else nil
-            if emote then
-                walk_asked = false
-                enqueue({ kind = "play", emote = emote })
+            block_grace_t = 0
+        end
+        hold_down = false
+        hold_t = 0
+        wheel_cancelled = false
+    else
+        local down = key_down(settings.wheel_key) or pad_down(settings.pad_button)
+        if down then
+            if not hold_down then
+                hold_down = true
+                hold_t = 0
+                wheel_cancelled = false
             end
-        elseif not wheel_cancelled and hold_t < HOLD_OPEN_S then
-            if current then
-                enqueue({ kind = "stop", everyone = false })
-            elseif last_emote then
-                walk_asked = false
-                enqueue({ kind = "play", emote = last_emote })
-            else
-                toast("Hold " .. settings.wheel_key .. " to open the emote wheel")
+            hold_t += step
+            if not ui.wheel_open and not wheel_cancelled and hold_t >= HOLD_OPEN_S then
+                open_wheel(true)
+                ui.slot = nil
+                ui_sound("open")
+            end
+            if ui.wheel_open then
+                wheel_input()
+            end
+        elseif hold_down then
+            hold_down = false
+            if ui.wheel_open then
+                open_wheel(false)
+                local page = pages[ui.page]
+                local emote = if page and ui.slot then page.emotes[ui.slot] else nil
+                if emote then
+                    walk_asked = false
+                    enqueue({ kind = "play", emote = emote })
+                end
+            elseif not wheel_cancelled and hold_t < HOLD_OPEN_S then
+                if current then
+                    enqueue({ kind = "stop", everyone = false })
+                elseif last_emote then
+                    walk_asked = false
+                    enqueue({ kind = "play", emote = last_emote })
+                else
+                    toast("Hold " .. settings.wheel_key .. " to open the emote wheel")
+                end
             end
         end
     end

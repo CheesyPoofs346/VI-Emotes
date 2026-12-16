@@ -4,7 +4,7 @@ This update adds **1,159 emotes**, bringing the catalog to **1,277 entries / 160
 
 ## Install the overlay
 
-1. Install the upstream **VI Emotes v1.1** release normally.
+1. Install the upstream **VI Emotes v1.1.1** release normally.
 2. Download the [Fortnite audio overlay](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-audio-2026-12-16).
 3. Extract the overlay into the same VODKA/VISE root, merging `scripts/` and replacing `plugins/vi-emotes-pose.asi`.
 4. Restart the game/VISE. The new entries follow the original catalog.
