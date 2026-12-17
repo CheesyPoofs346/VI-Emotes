@@ -6,6 +6,8 @@ The importer samples GLB animation at 30 FPS, evaluates parent scale and joint h
 
 Source extraction failures and audio-only recoveries are excluded. Three imported entries contain partial recovered audio. Props, meshes, facial effects, and original Fortnite visual effects are outside this animation/audio collection.
 
+The finger mapping includes the four non-thumb metacarpals on each hand. Unreal's numbered finger joints 01–03 map to RAGE joints 1–3; joint 0 is the separately named metacarpal. The thumb keeps its three-joint mapping. Source rigs without metacarpals retain the destination palm bones. Tests animate fingertips independently on both hands and both source layouts.
+
 ## Rebuild an import
 
 Install the pinned dependencies from `converter/requirements-fortnite.txt` and have FFmpeg available. Use relative input/output locations:

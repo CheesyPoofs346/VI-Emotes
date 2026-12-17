@@ -1,3 +1,10 @@
+# 1.3.1 — Finger correction
+
+- Fixed the finger chains in the 1,158 imported animations. Palm bones now map to the palm, and each finger joint reaches its matching joint, including the fingertips.
+- Kept the existing root movement, hips, spine, arms and legs unchanged.
+
+Restart the game after installing so cached animations reload. The correction passed offline checks; in-game hand poses still need checking.
+
 # 1.3.0 — Experimental props
 
 - Merged upstream v1.2's prop engine, arm stability changes and asynchronous audio loading.

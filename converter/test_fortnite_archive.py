@@ -4,6 +4,49 @@ import numpy as np
 from fortnite_archive_to_vian import GLB,norm,read_catalog,write_catalog,anatomical_frame,qm,qr,expand_spine,clean_name,TRAVERSAL_NAMES,convert,joaat
 
 class ImportTests(unittest.TestCase):
+    def test_finger_knuckles_and_tips_follow_their_own_source_joints(self):
+        # Animate the distal joint alone: it must not bend a middle joint or
+        # the metacarpal. Exercise both complete and older three-joint rigs.
+        for with_palm_bones in (True,False):
+            for side in ('l','r'):
+                nodes=[{'name':'pelvis','children':[1,2,3,4,5]},
+                       {'name':'head','translation':[0,1,0]},
+                       {'name':'upperarm_l','translation':[-.2,.5,0]},
+                       {'name':'upperarm_r','translation':[.2,.5,0]},
+                       {'name':'foot_l','translation':[-.1,-1,0]},
+                       {'name':'foot_r','translation':[.1,-1,0]}]
+                hand=len(nodes);nodes.append({'name':f'hand_{side}','translation':[.4,0,0],'children':[]})
+                nodes[2 if side=='l' else 3]['children']=[hand]
+                for finger in ('thumb','index','middle','ring','pinky'):
+                    chain=[] if finger=='thumb' or not with_palm_bones else [f'{finger}_metacarpal_{side}']
+                    chain += [f'{finger}_{j:02d}_{side}' for j in range(1,4)]
+                    p=hand
+                    for name in chain:
+                        index=len(nodes);nodes[p].setdefault('children',[]).append(index)
+                        nodes.append({'name':name,'translation':[.03,0,0]});p=index
+                tip=next(i for i,n in enumerate(nodes)if n['name']==f'index_03_{side}')
+                raw=struct.pack('<2f8f',0,1,0,0,0,1,0,0,np.sin(.3),np.cos(.3))
+                doc={'nodes':nodes,'bufferViews':[{'byteOffset':0},{'byteOffset':8}],
+                     'accessors':[{'bufferView':0,'componentType':5126,'type':'SCALAR','count':2},
+                                  {'bufferView':1,'componentType':5126,'type':'VEC4','count':2}],
+                     'animations':[{'samplers':[{'input':0,'output':1}],
+                                    'channels':[{'sampler':0,'target':{'node':tip,'path':'rotation'}}]}]}
+                js=json.dumps(doc).encode();js+=b' '*((-len(js))%4)
+                glb=GLB(struct.pack('<4sII',b'glTF',2,28+len(js)+len(raw))+struct.pack('<I4s',len(js),b'JSON')+js+struct.pack('<I4s',len(raw),b'BIN\0')+raw)
+                with tempfile.TemporaryDirectory()as directory:
+                    path=pathlib.Path(directory)/'fingers.vian'
+                    convert(glb,{'sections':[{'Time':0,'Length':1,'Loop':False}]},path)
+                    b=path.read_bytes();bones=struct.unpack_from('<I',b,16)[0]
+                    entries=[struct.unpack_from('<IIiiI3f',b,68+i*32)for i in range(bones)]
+                    bytag={e[0]:i for i,e in enumerate(entries)}
+                    q=np.frombuffer(b,dtype='<f4',offset=68+bones*32).reshape(-1,3+4*bones)[:,3:].reshape(-1,bones,4)
+                    for finger in range(1,5):
+                        previous=bytag[joaat(f'SKEL_{side.upper()}_Hand')]
+                        for joint in range(0 if with_palm_bones else 1,4):
+                            e=bytag[joaat(f'SKEL_{side.upper()}_Finger{finger}{joint}')]
+                            self.assertEqual(entries[e][2],previous);previous=e
+                            delta=2*np.arccos(np.clip(abs(np.dot(q[0,e],q[-1,e])),0,1))
+                            self.assertAlmostEqual(delta,.58 if finger==1 and joint==3 else 0,delta=1e-3)
     def test_neutral_pelvis_uses_rotation_delta_not_a_spine_landmark_frame(self):
         # A neutral source pelvis must remain neutral even when the destination's
         # first vertebra is only millimetres away and mostly horizontally offset.

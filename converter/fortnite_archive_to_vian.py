@@ -187,7 +187,13 @@ MAP=[('SKEL_Pelvis','pelvis'),('SKEL_Spine0','spine_01'),('SKEL_Spine1','spine_0
 for side in 'LR':
     suffix=side.lower()
     MAP += [(f'SKEL_{side}_{target}',f'{source}_{suffix}')for target,source in [('Clavicle','clavicle'),('UpperArm','upperarm'),('Forearm','lowerarm'),('Hand','hand'),('Thigh','thigh'),('Calf','calf'),('Foot','foot'),('Toe0','ball')]]
-    MAP += [(f'SKEL_{side}_Finger{finger}{joint-1}',f'{name}_{joint:02d}_{suffix}')for finger,name in enumerate(('thumb','index','middle','ring','pinky'))for joint in range(1,4)]
+    # RAGE's non-thumb chains include the metacarpal as joint 0. Unreal's
+    # numbered joints start at the knuckle, after its separately named palm
+    # bone. Shifting those onto joint 0 bends the palm and loses the fingertip.
+    MAP += [(f'SKEL_{side}_Finger0{joint-1}',f'thumb_{joint:02d}_{suffix}')for joint in range(1,4)]
+    for finger,name in enumerate(('index','middle','ring','pinky'),1):
+        MAP.append((f'SKEL_{side}_Finger{finger}0',f'{name}_metacarpal_{suffix}'))
+        MAP += [(f'SKEL_{side}_Finger{finger}{joint}',f'{name}_{joint:02d}_{suffix}')for joint in range(1,4)]
 
 def convert(glb,meta,path):
     end=max(max(s['Time']+s['Length']for s in meta['sections']),max(float(glb.acc(s['input'])[-1,0])for s in glb.d['animations'][0]['samplers']));frames=max(1,math.ceil(end*FPS-1e-5))
