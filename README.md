@@ -36,9 +36,9 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 ### Step 2: Install VI Emotes
 
 1. Download from the [Releases](https://github.com/CheesyPoofs346/VI-Emotes/releases) page:
-   - **Fresh install:** download the [full collection](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-full-1.2.0), then the [1.3.0 update](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-props-1.3.0).
-   - **Already have the full collection:** download the **1.3.0 update** only. It includes the animation fixes, plugin, scripts, and icons without downloading the music again.
-2. Extract the full archive first, then the **1.3.0 update**, directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`). Overwrite matching files so they land in:
+   - **Fresh install:** download the [full collection](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-full-1.2.0), then the [1.3.1 update](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-fingers-1.3.1).
+   - **Already have the full collection:** download the **1.3.1 update** only. It includes the animation fixes, plugin, scripts, and icons without downloading the music again.
+2. Extract the full archive first, then the **1.3.1 update**, directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`). Overwrite matching files so they land in:
    ```
    plugins/vi-emotes-pose.asi
    scripts/vi_emotes.luau
