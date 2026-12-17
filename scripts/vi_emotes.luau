@@ -39,7 +39,7 @@ local UI_DIR = "vi_emotes/ui/"
 local RDR_DIR = "vi_emotes/rdr/"
 local FN_DIR = "vi_emotes/fortnite/"
 local MUSIC_DIR = "vi_emotes/music/"
-local SETTINGS_VERSION = 8
+local SETTINGS_VERSION = 10
 local MUSIC_GAIN = 0.55       -- overall music level (the menu volume multiplies this)
 local WALK_SPEED = 1.4        -- metres a second of GTA's walk (move rate 1)
 local DEFAULT_DANCE = 0xAF92DD46 -- stand_dance_techno_high: stand-in when there is no body animation
@@ -54,6 +54,7 @@ local DEFAULTS = {
     wheel_key = "B",
     sync_key = "Y",
     pad_button = "DPAD_LEFT",
+    pad_page_mode = "BUMPERS", -- "BUMPERS" (L1/R1, default) or "TRIGGERS" (L2/R2)
     use_pose = true,         -- the RDR2 body animations (vi-emotes-pose plugin)
     party_auto = false,      -- people nearby join in by themselves when you dance
     sync_radius = 500,       -- metres (full streaming radius)
@@ -65,6 +66,7 @@ local DEFAULTS = {
     slow_wheel = false,      -- slow motion while the wheel is open (off by default)
     show_hud = false,        -- bottom status banner showing active emote and dancing NPC count
     wheel_in_vehicle = false,-- allow opening the emote wheel inside vehicles (off by default to keep car radio clean)
+    quick_tap = false,       -- tap the wheel button to stop or replay the last emote (off by default: hold-only wheel)
     extra_pages = false,     -- also the GTA dances and the Fortnite-track pages of the first versions
 }
 
@@ -109,6 +111,13 @@ local function load_settings()
             -- version 8 disables the emote wheel inside vehicles by default (avoids car radio conflicts)
             settings.wheel_in_vehicle = false
         end
+        if version < 10 then
+            -- version 10 keeps original LB/RB (L1/R1) wheel page buttons as default
+            settings.pad_page_mode = "BUMPERS"
+        end
+    end
+    if settings.pad_page_mode ~= "TRIGGERS" and settings.pad_page_mode ~= "BUMPERS" then
+        settings.pad_page_mode = "BUMPERS"
     end
     settings.sync_radius = math.clamp(math.floor(settings.sync_radius), 10, 500)
     settings.sync_max = math.clamp(math.floor(settings.sync_max), 1, 500)
@@ -195,6 +204,7 @@ for i, e in ipairs(RDR) do
         loop_wav = if e.loop_wav then RDR_DIR .. id .. "/loop.wav" else nil,
         icon = RDR_DIR .. id .. "/icon.png",
         is_new = e.is_new == true,
+        is_experimental = e.is_experimental == true,
         hash = fallback_by_name[slug(label)]
             or (if #fallback_dances > 0 then fallback_dances[(i - 1) % #fallback_dances + 1] else DEFAULT_DANCE),
     })
@@ -308,13 +318,26 @@ local function enqueue(job)
     end
 end
 
+local ui_sound_cache: { [string]: string } = {}
+
 local function ui_sound(name: string)
-    if settings.ui_sounds then
-        -- the Fortnite wheel's own nav / play sounds when present, ours otherwise
-        local ok, played = pcall(vise.audio.play, FN_DIR .. name .. ".wav")
-        if not ok or played == false then
-            pcall(vise.audio.play, UI_DIR .. name .. ".wav")
-        end
+    if not settings.ui_sounds then
+        return
+    end
+    local cached = ui_sound_cache[name]
+    if cached then
+        pcall(vise.audio.play, cached)
+        return
+    end
+    -- the Fortnite wheel's own nav / play sounds when present, ours otherwise
+    local fn_path = FN_DIR .. name .. ".wav"
+    local ok, played = pcall(vise.audio.play, fn_path)
+    if ok and played ~= false then
+        ui_sound_cache[name] = fn_path
+    else
+        local ui_path = UI_DIR .. name .. ".wav"
+        ui_sound_cache[name] = ui_path
+        pcall(vise.audio.play, ui_path)
     end
 end
 
@@ -433,6 +456,18 @@ local function set_ik_enabled(h: string, on: boolean)
     call("PED::SET_PED_CAN_USE_AUTO_CONVERSATION_LOOKAT", "h,b->", h, on)
     if not on then
         call("TASK::TASK_CLEAR_LOOK_AT", "h->", h)
+    end
+end
+
+-- Disables GTA VI ambient/fidget/gesture idle overlays on the player during posed emotes
+-- so standing idle fidgets (after ~10-15s) never distort shoulder/forearm helper channels.
+local function set_player_anim_lock(h: string, locked: boolean)
+    call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS", "h,b->", h, not locked)
+    call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS", "h,b->", h, not locked)
+    call("PED::SET_PED_CAN_PLAY_GESTURE_ANIMS", "h,b->", h, not locked)
+    if locked then
+        call("PED::_RESET_PED_GESTURE_ANIMS", "h->", h)
+        call("TASK::CLEAR_PED_SECONDARY_TASK", "h->", h)
     end
 end
 
@@ -777,6 +812,451 @@ local function music_tick(ped: string?)
 end
 
 -- ---------------------------------------------------------------------------
+-- Emote Props (spawns, ground-aligns, attaches & animates GTA VI world props)
+-- ---------------------------------------------------------------------------
+
+type PropDef = {
+    models: { string },
+    bone: string?,          -- nil = ped root (-1, flat on ground); or bone tag e.g. "SKEL_R_Hand"
+    ox: number,
+    oy: number,
+    oz: number,
+    ground_align: boolean?, -- measure exact wheel/bottom Z via PLACE_OBJECT_ON_GROUND_PROPERLY once
+    seat_fwd: number?,      -- extra shift along chair's own facing direction (metres, + presses backrest into back)
+    rx: number,
+    ry: number,
+    rz: number,             -- base rotation in degrees (converted to radians for GTA VI)
+    track_hips: boolean?,   -- follow live SKEL_L_Thigh / SKEL_R_Thigh midpoint & yaw (zero timer drift!)
+    seat_z_max: number?,    -- ped-local hip Z below which ped is seated (above = hold idle_yaw during jump-in)
+    idle_yaw: number?,      -- waiting yaw (deg relative to ped forward) before ped lands on seat
+    max_guests: number?,
+}
+
+local PROP_DEFS: { [string]: PropDef } = {
+    officechariot = {
+        models = {
+            "prop_am_chair_office_01a",
+            "prop_am_chair_office_01b",
+            "prop_am_chair_office_04a",
+            "prop_am_chair_office_03a",
+            "prop_am_chair_office_07a",
+        },
+        bone = nil,
+        ox = 0.0,
+        oy = 0.0,
+        oz = 0.0, -- anchored flat on the ground via ground_align (wheels touch ground)
+        ground_align = true,
+        seat_fwd = 0.0, -- centered under live thighs so backrest sits cleanly behind Jason's back without clipping
+        rx = 0.0,
+        ry = 0.0,
+        rz = 180.0,
+        track_hips = true,
+        seat_z_max = -0.22,
+        idle_yaw = -180.0,
+        max_guests = 12,
+    },
+}
+
+type PedPropState = {
+    emote_id: string,
+    def: PropDef,
+    is_player: boolean,
+    model_i: number,
+    model_name: string?,
+    model_hash: string?,
+    stage: string,          -- "spawning" | "attached" | "failed"
+    obj: string?,
+    spawn_at: { number }?,
+    spawn_t: number,
+    tries: number,
+    bone_idx: number,
+    l_thigh_bone: number,
+    r_thigh_bone: number,
+    oz: number,
+    last_dx: number,
+    last_dy: number,
+    last_yaw: number,
+}
+
+local prop_clock = 0.0
+local prop_sweep_t = 0.0
+local ped_props: { [string]: PedPropState } = {}
+local prop_held: { [string]: string } = {}
+local prop_dying: { [string]: boolean } = {}
+local prop_orphans: { { at: { number }, model: string, t: number } } = {}
+local prop_leftover: { { h: string, tries: number } } = {}
+local prop_oz_cache: { [string]: number } = {}
+
+local function prop_idle_pose(def: PropDef): (number, number, number)
+    local yaw = def.idle_yaw or 0.0
+    local dx, dy = 0.0, 0.0
+    if def.seat_fwd and def.seat_fwd ~= 0.0 then
+        local rad = math.rad(yaw)
+        dx = -math.sin(rad) * def.seat_fwd
+        dy = math.cos(rad) * def.seat_fwd
+    end
+    return dx, dy, yaw
+end
+
+local function prop_resolve_hip_bones(ped: string, st: PedPropState)
+    if st.l_thigh_bone < 0 then
+        local ok, b = call("PED::GET_PED_BONE_INDEX", "h,u32->i32", ped, vise.joaat("SKEL_L_Thigh"))
+        if ok and type(b) == "number" and b >= 0 then
+            st.l_thigh_bone = b
+        end
+    end
+    if st.r_thigh_bone < 0 then
+        local ok, b = call("PED::GET_PED_BONE_INDEX", "h,u32->i32", ped, vise.joaat("SKEL_R_Thigh"))
+        if ok and type(b) == "number" and b >= 0 then
+            st.r_thigh_bone = b
+        end
+    end
+end
+
+local function prop_live_pose(ped: string, st: PedPropState): (number, number, number)
+    local def = st.def
+    if not def.track_hips then
+        return prop_idle_pose(def)
+    end
+    if st.l_thigh_bone < 0 or st.r_thigh_bone < 0 then
+        prop_resolve_hip_bones(ped, st)
+    end
+    if st.l_thigh_bone < 0 or st.r_thigh_bone < 0 then
+        return prop_idle_pose(def)
+    end
+    local okl, lwx, lwy, lwz = call("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", ped, st.l_thigh_bone)
+    local okr, rwx, rwy, rwz = call("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", ped, st.r_thigh_bone)
+    if not okl or not okr or type(lwx) ~= "number" or type(rwx) ~= "number" then
+        return prop_idle_pose(def)
+    end
+    if (lwx == 0.0 and lwy == 0.0 and lwz == 0.0) or (rwx == 0.0 and rwy == 0.0 and rwz == 0.0) then
+        return prop_idle_pose(def)
+    end
+    local oklo, lx, ly, lz = call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS", "h,v3->v3", ped, lwx, lwy, lwz)
+    local okro, rx, ry, rz = call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS", "h,v3->v3", ped, rwx, rwy, rwz)
+    if not oklo or not okro or type(lx) ~= "number" or type(rx) ~= "number" then
+        return prop_idle_pose(def)
+    end
+    local vx = (rx :: number) - (lx :: number)
+    local vy = (ry :: number) - (ly :: number)
+    if vx * vx + vy * vy < 0.0025 then
+        return prop_idle_pose(def)
+    end
+    local mz = ((lz :: number) + (rz :: number)) * 0.5
+    if mz > (def.seat_z_max or -0.22) then
+        -- Still standing / jumping onto the seat (or blending from another standing emote): hold chair calmly
+        return prop_idle_pose(def)
+    end
+    local mx = math.clamp(((lx :: number) + (rx :: number)) * 0.5, -0.28, 0.28)
+    local my = math.clamp(((ly :: number) + (ry :: number)) * 0.5, -0.28, 0.28)
+    local yaw_rad = math.atan2(vy, vx)
+    local dx, dy = mx, my
+    if def.seat_fwd and def.seat_fwd ~= 0.0 then
+        -- Facing unit vector in ped frame (+Y forward at yaw=0, +yaw CCW left): (-sin(yaw), cos(yaw))
+        dx += -math.sin(yaw_rad) * def.seat_fwd
+        dy += math.cos(yaw_rad) * def.seat_fwd
+    end
+    return dx, dy, math.deg(yaw_rad)
+end
+
+local function prop_delete_obj(h: string)
+    if prop_held[h] then
+        prop_held[h] = nil
+    end
+    if not exists(h) then
+        prop_dying[h] = nil
+        return
+    end
+    call("ENTITY::DETACH_ENTITY", "h,b,b->", h, false, false)
+    call("OBJECT::DELETE_OBJECT", "buf->", buffer.fromstring(h))
+    if exists(h) then
+        prop_dying[h] = true
+        table.insert(prop_leftover, { h = h, tries = 1 })
+    else
+        prop_dying[h] = nil
+    end
+end
+
+local function prop_find_at(at: { number }, radius: number, model_hash: string): string?
+    for _, mission in ipairs({ true, false }) do
+        local ok, h = call("OBJECT::GET_CLOSEST_OBJECT_OF_TYPE", "v3,f32,u64,u64,b->h",
+            at[1], at[2], at[3], radius, model_hash, 0, mission)
+        if ok and type(h) == "string" and vise.native.handle_valid(h) and exists(h) and prop_held[h] == nil and not prop_dying[h] then
+            local got, is_m = call("ENTITY::GET_ENTITY_MODEL", "h->u64", h)
+            if got and type(is_m) == "string" and string.upper(is_m) == string.upper(model_hash) then
+                return h
+            end
+        end
+    end
+    return nil
+end
+
+local function prop_pick_model(def: PropDef, start_i: number): (number?, string?, string?)
+    for i = start_i, #def.models do
+        local m = def.models[i]
+        local h64 = vise.mm3_64(m)
+        local ok, valid = call("STREAMING::IS_MODEL_VALID", "u64->b", h64)
+        if ok and valid == true then
+            call("STREAMING::REQUEST_MODEL", "u64->", h64)
+            return i, m, h64
+        end
+    end
+    return nil, nil, nil
+end
+
+local function prop_request_spawn(ped: string, st: PedPropState): boolean
+    if not st.model_hash then
+        return false
+    end
+    local px, py, pz = coords(ped)
+    if not px then
+        return false
+    end
+    local sx, sy, sz = px :: number, py :: number, (pz :: number) + 0.25
+    local ok, queued = call("VISE::_CREATE_OBJECT", "u64,v3,b->i32", st.model_hash :: string, sx, sy, sz, false)
+    if not ok or queued == 0 then
+        return false
+    end
+    st.spawn_at = { sx, sy, sz }
+    st.spawn_t = prop_clock
+    st.tries += 1
+    st.stage = "spawning"
+    return true
+end
+
+local function prop_attach_now(ped: string, st: PedPropState, dx: number, dy: number, yaw_deg: number)
+    if not st.obj then
+        return
+    end
+    local d = st.def
+    call(
+        "ENTITY::ATTACH_ENTITY_TO_ENTITY",
+        "h,h,i32,v3,v3,b,b,b,b,i32->",
+        st.obj :: string,
+        ped,
+        st.bone_idx,
+        d.ox + dx,
+        d.oy + dy,
+        st.oz,
+        math.rad(d.rx),
+        math.rad(d.ry),
+        math.rad(yaw_deg),
+        false,
+        false,
+        false,
+        false,
+        2
+    )
+    st.last_dx = dx
+    st.last_dy = dy
+    st.last_yaw = yaw_deg
+end
+
+local function prop_stop(ped: string)
+    local st = ped_props[ped]
+    if not st then
+        return
+    end
+    ped_props[ped] = nil
+    if st.obj then
+        prop_delete_obj(st.obj)
+    elseif st.stage == "spawning" and st.spawn_at and st.model_hash then
+        table.insert(prop_orphans, { at = st.spawn_at, model = st.model_hash, t = prop_clock })
+    end
+end
+
+local function prop_stop_all()
+    local keys = {}
+    for ped in pairs(ped_props) do
+        table.insert(keys, ped)
+    end
+    for _, ped in ipairs(keys) do
+        prop_stop(ped)
+    end
+end
+
+local function prop_guest_count(): number
+    local n = 0
+    for _, st in pairs(ped_props) do
+        if not st.is_player then
+            n += 1
+        end
+    end
+    return n
+end
+
+local function prop_start(ped: string, emote, is_player: boolean)
+    local def = if emote and type(emote.id) == "string" then PROP_DEFS[emote.id] else nil
+    if not def then
+        prop_stop(ped)
+        return
+    end
+    local existing = ped_props[ped]
+    if existing and existing.emote_id == emote.id then
+        existing.last_yaw = -99999.0
+        return
+    end
+    prop_stop(ped)
+    if not is_player and prop_guest_count() >= (def.max_guests or 12) then
+        return
+    end
+    local mi, mname, mhash = prop_pick_model(def, 1)
+    if not mi or not mhash then
+        vise.log(TAG .. "prop: no valid GTA VI model for " .. emote.id)
+        return
+    end
+    local bone_idx = -1
+    if def.bone and def.bone ~= "" and def.bone ~= "root" then
+        local okb, b = call("PED::GET_PED_BONE_INDEX", "h,u32->i32", ped, vise.joaat(def.bone))
+        if okb and type(b) == "number" and b >= 0 then
+            bone_idx = b
+        end
+    end
+    local st: PedPropState = {
+        emote_id = emote.id,
+        def = def,
+        is_player = is_player,
+        model_i = mi,
+        model_name = mname,
+        model_hash = mhash,
+        stage = "spawning",
+        obj = nil,
+        spawn_at = nil,
+        spawn_t = prop_clock,
+        tries = 0,
+        bone_idx = bone_idx,
+        l_thigh_bone = -1,
+        r_thigh_bone = -1,
+        oz = def.oz,
+        last_dx = -99999.0,
+        last_dy = -99999.0,
+        last_yaw = -99999.0,
+    }
+    if def.track_hips then
+        prop_resolve_hip_bones(ped, st)
+    end
+    ped_props[ped] = st
+    prop_request_spawn(ped, st)
+end
+
+local function prop_tick(step: number)
+    prop_clock += step
+    local paused = is_game_paused()
+    local dead_peds = {}
+    for ped, st in pairs(ped_props) do
+        if not exists(ped) then
+            table.insert(dead_peds, ped)
+        elseif st.stage == "spawning" then
+            if st.spawn_at and st.model_hash then
+                local found = prop_find_at(st.spawn_at, 0.45, st.model_hash)
+                if found then
+                    st.obj = found
+                    prop_held[found] = ped
+                    call("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", found, false, false, false)
+                    local oz = st.def.oz
+                    if st.def.ground_align then
+                        local okm, pm = call("ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
+                        local ckey = (if okm and type(pm) == "string" then pm else "ped") .. "|" .. (st.model_name or "")
+                        local cached_oz = prop_oz_cache[ckey]
+                        if cached_oz == nil then
+                            local okp, placed = call("OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY", "h,b,b->b", found, false, false)
+                            local _, _, cz = coords(found)
+                            local _, _, pz = coords(ped)
+                            if okp and placed and cz and pz then
+                                local dz = (cz :: number) - (pz :: number)
+                                if dz >= -1.08 and dz <= -0.92 then
+                                    cached_oz = dz
+                                    prop_oz_cache[ckey] = dz
+                                    vise.log(TAG .. string.format("prop %s attached (ground_oz=%.3fm, thighs=%d/%d)", st.model_name or "?", dz, st.l_thigh_bone, st.r_thigh_bone))
+                                else
+                                    vise.log(TAG .. string.format("prop %s ground_oz=%.3fm out of flat range, using -1.01 (thighs=%d/%d)", st.model_name or "?", dz, st.l_thigh_bone, st.r_thigh_bone))
+                                end
+                            else
+                                vise.log(TAG .. string.format("prop %s ground probe ok=%s placed=%s, using -1.01 (thighs=%d/%d)", st.model_name or "?", tostring(okp), tostring(placed), st.l_thigh_bone, st.r_thigh_bone))
+                            end
+                        end
+                        oz = (cached_oz or -1.01) + st.def.oz
+                    end
+                    st.oz = oz
+                    st.stage = "attached"
+                    local dx, dy, rel_yaw = prop_live_pose(ped, st)
+                    prop_attach_now(ped, st, dx, dy, st.def.rz + rel_yaw)
+                elseif prop_clock - st.spawn_t > 3.5 then
+                    table.insert(prop_orphans, { at = st.spawn_at, model = st.model_hash, t = prop_clock })
+                    st.spawn_at = nil
+                    if st.tries < 2 then
+                        prop_request_spawn(ped, st)
+                    else
+                        local ni, nm, nh = prop_pick_model(st.def, st.model_i + 1)
+                        if ni and nh then
+                            st.model_i, st.model_name, st.model_hash, st.tries = ni, nm, nh, 0
+                            prop_request_spawn(ped, st)
+                        else
+                            st.stage = "failed"
+                            vise.log(TAG .. "prop spawn timed out for " .. st.emote_id)
+                        end
+                    end
+                end
+            else
+                if not prop_request_spawn(ped, st) and prop_clock - st.spawn_t > 3.5 then
+                    st.stage = "failed"
+                end
+            end
+        elseif st.stage == "attached" then
+            if not st.obj or not exists(st.obj :: string) then
+                if st.obj then
+                    prop_held[st.obj :: string] = nil
+                    st.obj = nil
+                end
+                st.tries = 0
+                prop_request_spawn(ped, st)
+            elseif st.def.track_hips and not paused then
+                local dx, dy, rel_yaw = prop_live_pose(ped, st)
+                local yaw = st.def.rz + rel_yaw
+                if math.abs(yaw - st.last_yaw) > 0.05
+                    or math.abs(dx - st.last_dx) > 0.002
+                    or math.abs(dy - st.last_dy) > 0.002
+                then
+                    prop_attach_now(ped, st, dx, dy, yaw)
+                end
+            end
+        end
+    end
+    for _, ped in ipairs(dead_peds) do
+        prop_stop(ped)
+    end
+
+    prop_sweep_t += step
+    local sweep_iv = if #prop_orphans > 0 or #prop_leftover > 0 then 0.15 else 0.5
+    if prop_sweep_t >= sweep_iv then
+        prop_sweep_t = 0.0
+        for i = #prop_orphans, 1, -1 do
+            local e = prop_orphans[i]
+            if prop_clock - e.t > 30.0 then
+                table.remove(prop_orphans, i)
+            else
+                local late = prop_find_at(e.at, 0.45, e.model)
+                if late then
+                    prop_delete_obj(late)
+                    table.remove(prop_orphans, i)
+                end
+            end
+        end
+        for i = #prop_leftover, 1, -1 do
+            local e = prop_leftover[i]
+            if not exists(e.h) or e.tries >= 6 then
+                prop_dying[e.h] = nil
+                table.remove(prop_leftover, i)
+            else
+                call("ENTITY::DETACH_ENTITY", "h,b,b->", e.h, false, false)
+                call("OBJECT::DELETE_OBJECT", "buf->", buffer.fromstring(e.h))
+                e.tries += 1
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
 -- NPC sync
 -- ---------------------------------------------------------------------------
 
@@ -801,12 +1281,15 @@ local function start_on_guest(h: string, emote): (boolean, boolean)
         call("TASK::TASK_STAND_STILL", "h,i32->", h, -1)
         set_ik_enabled(h, false)
         pose_play(h, emote.pose, { sync = "1" })
+        prop_start(h, emote, false)
         return true, true
     end
+    prop_stop(h)
     return start_scenario(h, emote.hash or DEFAULT_DANCE), false
 end
 
 local function release_guest(h: string)
+    prop_stop(h)
     local g = guests[h]
     if g and g.posed then
         pose_stop(h)
@@ -859,6 +1342,7 @@ local function end_sync(allow_yield: boolean?)
 
     for idx, h in ipairs(to_release) do
         if not guests[h] then
+            prop_stop(h)
             if posed_map[h] then
                 pose_stop(h)
             end
@@ -1276,10 +1760,14 @@ end
 local start_health = nil :: number?
 
 local function stop_player(ped: string?)
+    if ped then
+        prop_stop(ped)
+    end
     if ped and current then
         if current_posed then
             pose_stop(ped)
             set_ik_enabled(ped, true)
+            set_player_anim_lock(ped, false)
             if walking or walk_mbr ~= nil then
                 clear_walk(ped)
             end
@@ -1317,6 +1805,7 @@ local function do_play(emote, from_sync: boolean?)
         if not current then
             clear_tasks(ped, true)
         end
+        set_player_anim_lock(ped, true)
         set_ik_enabled(ped, false)
         pose_play(ped, emote.pose)
         if emote.walk then
@@ -1327,6 +1816,7 @@ local function do_play(emote, from_sync: boolean?)
         if current and current_posed then
             pose_stop(ped)
             set_ik_enabled(ped, true)
+            set_player_anim_lock(ped, false)
         end
         if not start_scenario(ped, emote.hash or DEFAULT_DANCE) then
             current = nil
@@ -1339,6 +1829,11 @@ local function do_play(emote, from_sync: boolean?)
     current = emote
     current_posed = posed
     current_t = 0
+    if posed then
+        prop_start(ped, emote, true)
+    else
+        prop_stop(ped)
+    end
     start_health = health(ped)
     last_emote = emote
     ui.playing = emote.label
@@ -1377,11 +1872,13 @@ end
 
 local function do_reset()
     local ped = player_ped()
+    prop_stop_all()
     pose_stop(nil)
     music_stop()
     time_scale(1.0)
     if ped then
         set_ik_enabled(ped, true)
+        set_player_anim_lock(ped, false)
         clear_walk(ped)
         call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", ped, false)
         clear_tasks(ped, true)
@@ -1460,6 +1957,7 @@ local function do_fallback(h: string, clip: string, reason: string?)
         if current and current_posed and current.pose and string.sub(clip, 1, #current.pose) == current.pose then
             current_posed = false
             set_ik_enabled(ped, true)
+            set_player_anim_lock(ped, false)
             if walking or walk_mbr ~= nil then
                 clear_walk(ped)
             end
@@ -1611,6 +2109,13 @@ local function pad_bind_label(): string
     return `Wheel button (Pad): {pretty}`
 end
 
+local function pad_page_label(): string
+    if settings.pad_page_mode == "BUMPERS" then
+        return "Pad page buttons: LB / RB (L1 / R1)"
+    end
+    return "Pad page buttons: LT / RT (L2 / R2)"
+end
+
 local function refresh_bind_labels()
     if main_page then
         main_page:set_label("bind_kb", kb_bind_label())
@@ -1676,11 +2181,20 @@ if MenuBridge then
             settings.wheel_in_vehicle = on
             save_settings()
         end)
+        main_page:add_toggle("quick_tap", "Quick-tap emote", "Tap the wheel button to stop the active emote or replay the last emote (OFF = hold-only wheel).", settings.quick_tap, function(on)
+            settings.quick_tap = on
+            save_settings()
+        end)
         main_page:add_action("bind_kb", kb_bind_label(), "Press Enter, then press any keyboard or mouse button (ESC cancels, BACKSPACE resets to B).", function()
             start_rebind("kb")
         end)
         main_page:add_action("bind_pad", pad_bind_label(), "Press Enter, then press any controller button (ESC cancels, BACKSPACE resets to D-Pad Left).", function()
             start_rebind("pad")
+        end)
+        main_page:add_action("pad_page", pad_page_label(), "Switch wheel page buttons between LT/RT (L2/R2, avoids VISE L1+Left & Kerosene R1+Left conflicts) and LB/RB (L1/R1).", function()
+            settings.pad_page_mode = if settings.pad_page_mode == "BUMPERS" then "TRIGGERS" else "BUMPERS"
+            save_settings()
+            main_page:set_label("pad_page", pad_page_label())
         end)
         main_page:add_toggle("cancel_on_move", "Movement cancels emote", "A, S, D, SPACE stop the emote (W walks during traversal emotes).", settings.cancel_on_move, function(on)
             settings.cancel_on_move = on
@@ -1711,7 +2225,7 @@ if MenuBridge then
             local page = bridge:add_menu(`vi_emotes_rdr_{p}`, `VI Emotes: {first}-{last}`, "")
             for i = first, last do
                 local emote = rdr_emotes[i]
-                local new_tag = if emote.is_new then "  [NEW]" else ""
+                local new_tag = if emote.is_experimental then "  [EXP]" elseif emote.is_new then "  [NEW]" else ""
                 local mark = if emote.walk then "  (W)" else ""
                 page:add_action(`e{i}`, emote.label .. new_tag .. mark, "", function()
                     enqueue({ kind = "play", emote = emote })
@@ -1750,8 +2264,15 @@ local GAME_PAD_BTNS: { [string]: { number } } = {
     Y = { 0xD596CFB0, 0x771D6E13, 0x7C0162C0 },
     LB = { 0xCBD5B26E, 0xE624C062, 0xE885EF16 },
     RB = { 0x110AD1D2, 0x91E9231C, 0x17BEC168 },
+    LT = { 0x26E9DC00, 0x2B314A1E, 0x51104035 },
+    RT = { 0x8CC9CD42, 0x26E9CD17, 0x6FED71BC },
     LS = { 0xDB096B85 },
     RS = { 0x7F8D09B8 },
+}
+
+local GAME_PAD_TRIGGERS: { [string]: { number } } = {
+    LT = { 0xF84FA74F, 0x26E9DC00, 0x2B314A1E, 0x51104035 },
+    RT = { 0x07CE1E61, 0x8CC9CD42, 0x26E9CD17, 0x6FED71BC },
 }
 
 local GAME_PAD_AXES: { [string]: { hashes: { number }, invert: boolean } } = {
@@ -1802,6 +2323,12 @@ local function pad_down(name: string): boolean
     if ok and r == true then
         return true
     end
+    if name == "LT" or name == "RT" then
+        local oka, ax = pcall(vise.input.pad_axis, name)
+        if oka and type(ax) == "number" and ax > 0.45 then
+            return true
+        end
+    end
     local hashes = GAME_PAD_BTNS[name]
     if hashes and vise.native.available() then
         for _, h in ipairs(hashes) do
@@ -1811,11 +2338,20 @@ local function pad_down(name: string): boolean
             end
         end
     end
+    local thashes = GAME_PAD_TRIGGERS[name]
+    if thashes and vise.native.available() then
+        for _, h in ipairs(thashes) do
+            local okc, v = call("PAD::GET_CONTROL_UNBOUND_NORMAL", "i32,u32->f32", 0, h)
+            if okc and type(v) == "number" and v == v and v > 0.45 then
+                return true
+            end
+        end
+    end
     return false
 end
 
 local function poll_pad_edges()
-    for _, btn in ipairs({ "LB", "RB", "B", "X", "Y" }) do
+    for _, btn in ipairs({ "LB", "RB", "LT", "RT", "B", "X", "Y" }) do
         pad_prev[btn] = pad_now[btn] == true
         pad_now[btn] = pad_down(btn)
     end
@@ -1895,7 +2431,7 @@ local function open_wheel(open: boolean)
     wheel_scroll = 0
     if open then
         -- settle pad buttons so anything already held when opening does not trigger at once
-        for _, btn in ipairs({ "LB", "RB", "B", "X", "Y" }) do
+        for _, btn in ipairs({ "LB", "RB", "LT", "RT", "B", "X", "Y" }) do
             local d = pad_down(btn)
             pad_now[btn] = d
             pad_prev[btn] = d
@@ -1935,10 +2471,12 @@ local function wheel_input()
         change_page(-wheel_scroll)
         wheel_scroll = 0
     end
-    if key_pressed("COMMA") or key_pressed("PAGEUP") or (settings.pad_button ~= "LB" and pad_pressed("LB")) then
+    local pad_prev_btn = if settings.pad_page_mode == "BUMPERS" then "LB" else "LT"
+    local pad_next_btn = if settings.pad_page_mode == "BUMPERS" then "RB" else "RT"
+    if key_pressed("COMMA") or key_pressed("PAGEUP") or (settings.pad_button ~= pad_prev_btn and pad_pressed(pad_prev_btn)) then
         change_page(-1)
     end
-    if key_pressed("PERIOD") or key_pressed("PAGEDOWN") or (settings.pad_button ~= "RB" and pad_pressed("RB")) then
+    if key_pressed("PERIOD") or key_pressed("PAGEDOWN") or (settings.pad_button ~= pad_next_btn and pad_pressed(pad_next_btn)) then
         change_page(1)
     end
     local n = page_slots()
@@ -2145,14 +2683,12 @@ vise.on_tick(function(dt: number)
                     walk_asked = false
                     enqueue({ kind = "play", emote = emote })
                 end
-            elseif not wheel_cancelled and hold_t < HOLD_OPEN_S then
+            elseif not wheel_cancelled and hold_t < HOLD_OPEN_S and settings.quick_tap then
                 if current then
                     enqueue({ kind = "stop", everyone = false })
                 elseif last_emote then
                     walk_asked = false
                     enqueue({ kind = "play", emote = last_emote })
-                else
-                    toast("Hold " .. settings.wheel_key .. " to open the emote wheel")
                 end
             end
         end
@@ -2265,6 +2801,7 @@ vise.on_tick(function(dt: number)
     end
 
     local ped = player_ped()
+    prop_tick(step)
     if is_game_paused() then
         return
     end
@@ -2288,6 +2825,9 @@ vise.on_tick(function(dt: number)
     if check_t >= 0.15 then
         check_t = 0
         if current and ped then
+            if current_posed then
+                set_player_anim_lock(ped, true)
+            end
             local hp = health(ped)
             local hurt = hp ~= nil and start_health ~= nil and hp < (start_health :: number)
             if not can_emote(ped) or busy(ped) or hurt then
@@ -2408,7 +2948,16 @@ local function draw_wheel(vw: number, vh: number)
                         text_centered(x + s * 0.42, y + s * 0.40, "W", 1, 0.85, 0.3, alpha)
                     end)
                 end
-                if emote.is_new then
+                if emote.is_experimental then
+                    with_font(fonts.badge or fonts.small, function()
+                        local bw, bh = vise.ui.measure_text("EXP")
+                        local pw, ph = bw + 10 * scale, bh + 4 * scale
+                        local bx = x
+                        local by = y - s * 0.46
+                        vise.ui.draw_rect(bx - pw / 2, by - ph / 2, pw, ph, 1.0, 0.45, 0.14, alpha * 0.96, 4 * scale)
+                        vise.ui.draw_text(bx - bw / 2, by - bh / 2, "EXP", 0.06, 0.07, 0.12, alpha)
+                    end)
+                elseif emote.is_new then
                     with_font(fonts.badge or fonts.small, function()
                         local bw, bh = vise.ui.measure_text("NEW")
                         local pw, ph = bw + 10 * scale, bh + 4 * scale
@@ -2423,7 +2972,8 @@ local function draw_wheel(vw: number, vh: number)
     end
 
     -- the hub: the emote's name over the dotted line, the page under it
-    local name = if page and ui.slot and page.emotes[ui.slot] then string.upper(page.emotes[ui.slot].label) else ""
+    local sel_emote = if page and ui.slot then page.emotes[ui.slot] else nil
+    local name = if sel_emote then string.upper(sel_emote.label) else ""
     with_font(fonts.title, function()
         local lines = wrap2(name, 170 * scale)
         local _, lh = vise.ui.measure_text("A")
@@ -2432,15 +2982,22 @@ local function draw_wheel(vw: number, vh: number)
         end
     end)
     with_font(fonts.small, function()
-        local title = if page then page.title else "-"
-        text_centered(cx, cy + 24 * scale, `{title}  {ui.page}/{#pages}`, 0.75, 0.78, 0.9, 0.95)
+        if sel_emote and sel_emote.is_experimental then
+            text_centered(cx, cy + 12 * scale, "EXPERIMENTAL PROP", 1.0, 0.56, 0.22, 0.98)
+            local title = if page then page.title else "-"
+            text_centered(cx, cy + 32 * scale, `{title}  {ui.page}/{#pages}`, 0.75, 0.78, 0.9, 0.95)
+        else
+            local title = if page then page.title else "-"
+            text_centered(cx, cy + 24 * scale, `{title}  {ui.page}/{#pages}`, 0.75, 0.78, 0.9, 0.95)
+        end
     end)
 
     -- hints under the wheel
     with_font(fonts.small, function()
         local sync = if sync_on then "NPC SYNC ON" else "NPC SYNC"
+        local page_pad = if settings.pad_page_mode == "BUMPERS" then "L1-R1" else "L2-R2"
         text_centered(cx, y0 + size + 22,
-            `1-8 / RIGHT STICK  SELECT     SCROLL / L1-R1 / , .  PAGE     0 / CIRCLE  CANCEL`,
+            `1-8 / RIGHT STICK  SELECT     SCROLL / {page_pad} / , .  PAGE     0 / CIRCLE  CANCEL`,
             0.85, 0.85, 0.9, 0.95)
         text_centered(cx, y0 + size + 44,
             `{sync} ({settings.sync_key} / TRIANGLE)     RESET / UNSTUCK (R / SQUARE)`,
@@ -2448,10 +3005,38 @@ local function draw_wheel(vw: number, vh: number)
     end)
 end
 
+-- Pre-warm wheel background, selection wedges, and emote icons in the background (2 per HUD frame
+-- at alpha 0) so scrolling across wheel pages never decodes 8 PNGs synchronously on the render thread.
+local prewarm_list: { string } = {}
+local prewarm_idx = 1
+do
+    local seen_tex: { [string]: boolean } = {}
+    local function push_tex(p: string?)
+        if type(p) == "string" and p ~= "" and not seen_tex[p] then
+            seen_tex[p] = true
+            table.insert(prewarm_list, p)
+        end
+    end
+    push_tex(RDR_DIR .. "wheel_bg.png")
+    for i = 0, SLOTS - 1 do
+        push_tex(RDR_DIR .. `wheel_sel{i}.png`)
+    end
+    for _, e in ipairs(rdr_emotes) do
+        push_tex(e.icon)
+    end
+end
+
 vise.ui.on_hud(function()
     local ok, vw, vh = pcall(vise.ui.viewport_size)
     if not ok or not vw or vw <= 0 or vh <= 0 then
         return
+    end
+    if not ui.wheel_open and prewarm_idx <= #prewarm_list then
+        local last = math.min(#prewarm_list, prewarm_idx + 1)
+        for i = prewarm_idx, last do
+            pcall(vise.ui.draw_image, prewarm_list[i], 0, 0, 1, 1, 1, 1, 1, 0)
+        end
+        prewarm_idx = last + 1
     end
     if ui.wheel_open then
         draw_wheel(vw, vh)
@@ -2492,6 +3077,7 @@ vise.on_unload(function(reason: string)
         return
     end
     set_pause_state(false)
+    prop_stop_all()
     music_stop()
     pose_stop(nil)
     if ui.wheel_open then
@@ -2504,6 +3090,7 @@ vise.on_unload(function(reason: string)
     if ped and current then
         if current_posed then
             set_ik_enabled(ped, true)
+            set_player_anim_lock(ped, false)
         end
         if walking or walk_mbr ~= nil then
             clear_walk(ped)

@@ -1,32 +1,37 @@
-## VI Emotes v1.1.1 (Hotfix)
+## VI Emotes v1.2
 
-Quality-of-life hotfix on top of **v1.1** adding a **vehicle-safe wheel toggle**, **live in-game keybind customization** for both keyboard/mouse and controller, and verified **larp-more-better** compatibility.
+Major content, animation-engine, and performance update bringing **11 new Fortnite emotes (129 total across 17 wheel pages)**, our first **Experimental Prop Emote (`Office Chariot`)**, major **arm/shoulder/cloth stability & stutter fixes**, and **Hold-Only wheel mode** as the new default.
 
-### What's New in v1.1.1
-- **Disable Emote Wheel in Vehicles (`Wheel in vehicles` — OFF by default)**:
-  - Opening the emote wheel is now automatically disabled while inside (or entering) any vehicle so holding `D-Pad Left` / `B` never interferes with the car radio wheel or vehicle controls.
-  - Toggleable anytime in **`Insert` -> `Extensions & Custom Menus` -> `VI Emotes` -> `Wheel in vehicles`**.
-- **In-Game Keybind Rebinding (Keyboard/Mouse & Controller)**:
-  - Added **`Wheel key (KB/Mouse)`** and **`Wheel button (Pad)`** right inside the VISE menu (`Insert` -> `Extensions & Custom Menus` -> `VI Emotes`).
-  - Select either option, press your desired keyboard key, extra mouse button (`MMB`, `MOUSE4`, `MOUSE5`), or controller button (`D-Pad`, `L1/LB`, `R1/RB`, `L2/LT`, `R2/RT`, `L3/LS`, `R3/RS`, `Touchpad`, `Select/Share`, face buttons) to bind immediately (`ESC` cancels, `Backspace` resets to default `B` / `D-Pad Left`).
-  - Built-in conflict guards prevent bound wheel buttons from accidentally triggering internal wheel actions.
-- **Tested & Verified on `larp-more-better` (`v0.6.1`)**:
-  - Confirmed working on **larp-more-better 0.6.1** (installed into `larp-more-better\bin\`) alongside **VISE 0.6.2** and **Kerosene 0.13.0-alpha**, in addition to **VODKA 0.7.6+**.
+### What's New in v1.2
+
+- **Experimental Prop Emote Engine (`EXP` badge) — Office Chariot**:
+  - Added **Office Chariot** (Page 1, Slot 1 — marked **`EXP` / `EXPERIMENTAL PROP`** on the wheel and in the VISE menu) as a first experimental test of prop-based emotes in GTA VI.
+  - Spawns, ground-aligns, and tracks a native GTA VI swivel office chair (`prop_am_chair_office_01a`) directly to the ped's live hip bones (`SKEL_L_Thigh` / `SKEL_R_Thigh`) with zero timer drift, synced Fortnite intro + loop SFX, full traversal locomotion (`W` / Left Stick), and standing-only grounding (`kClipGroundStandingOnly`) so the chair stays anchored on the ground while the character sits cleanly on the cushion.
+  - *Note: Prop support is marked **Experimental** — minor alignment quirks on steep slopes/curbs or rapid NPC crowd spawns may still occur and will be refined in future updates.*
+
+- **10 Additional New Fortnite Emotes (129 total, 17 Wheel Pages)**:
+  - **PINKY UP**, **IShowFlip**, **REDRED**, **SHE DID IT AGAIN**, **She Bugging (Whatchu Gonna Do)**, **Music Box Mannequin** *(traversal `W`)*, **Cry For Me**, **6 Foot 7 Foot**, **It's Me**, and **Jump**.
+
+- **Animation Engine, Arm/Shoulder & Loop Fixes (`vi-emotes-pose.asi` v1.0.15)**:
+  - Fixed progressive shoulder/forearm twisting and sleeve clipping after loops or repeated emote switches (proper arm helper & roll-bone reset across `crExpressions` and `cloth_job`).
+  - Eliminated the brief crossed-arms GTA idle pose flash when switching directly from one emote to another.
+  - Fixed **Take The L** loop seam, **Best Mates** loop pacing, **IShowFlip** audio sync, and rebuilt **Music Box Mannequin** with its complete sequence.
+
+- **Zero-Stutter Switching & Wheel Scrolling**:
+  - Moved XAudio2 WAV loading onto an asynchronous background thread so switching emotes never stalls the game thread.
+  - Added a 64-clip RAM cache, faster `.vian` seam scanning, and background wheel icon pre-warming (2 PNGs per HUD frame) so flipping across all 17 wheel pages is smooth.
+
+- **Input & UX Improvements**:
+  - **Quick-Tap Emote Toggle (`Quick-tap emote` — OFF by default)**: resolves Hold-Only Wheel Mode (#7) — quick-tapping `D-Pad Left` / `B` now does nothing by default (no accidental emotes or pop-up toast in menus/phone), and can be re-enabled anytime in **`Insert` -> `Extensions & Custom Menus` -> `VI Emotes` -> `Quick-tap emote`**.
+  - **Controller Menu Conflict Fix**: suppressed VISE / Kerosene shortcut triggers while the emote wheel is open so `D-Pad Left` + `L1`/`R1` page cycling works cleanly without opening other mod menus.
 
 ---
 
 ### Which File Should I Download?
-- **Already have VI Emotes v1.1 installed?** -> Download **`VI-Emotes-v1.1.1-hotfix.zip`** (lightweight script-only patch) and extract it into your VISE root folder (`vodka\` or `larp-more-better\bin\`), overwriting `scripts/vi_emotes.luau`.
-- **Fresh install (or upgrading from v1.0.0)?** -> Download **`VI-Emotes-v1.1.1.zip`** (full package with all 118 emotes, audio, icons, and `vi-emotes-pose.asi` v1.0.4) and extract it into your VISE root folder (`vodka\` or `larp-more-better\bin\`).
+- **Fresh install (or upgrading from v1.0.0)?** -> Download **`VI-Emotes-v1.2.zip`** (full package with all 129 emotes, audio, icons, scripts, and `vi-emotes-pose.asi` v1.0.15) and extract it into your VISE root folder (`vodka\` or `larp-more-better\bin\`).
+- **Already have VI Emotes v1.1 or v1.1.1 installed?** -> Download **`VI-Emotes-v1.2-update.zip`** (lightweight upgrade pack with the new `vi-emotes-pose.asi`, updated scripts, fixed clips, and all 11 new emotes) and extract it into your VISE root folder, overwriting existing files.
 
----
-
-### Included from v1.1
-- **3 New Fortnite Emotes (118 total)** on Wheel Page 1 (`NEW` badge): **BIRDBRAIN**, **Miku Miku ni Shite Ageru**, and **Peko Rap** *(traversal `W`)*.
-- **True Pause Menu Sync (Animation + Audio)** via built-in XAudio2 engine + OS-level GTA VI pause watcher (`vi-emotes-pose.asi` v1.0.4).
-- **Reset / Unstuck Button** (`R` / `Square` in wheel or VISE menu).
-- **Persistent Party Mode (NPC Sync)** with 1.0 s budget-safe area rescan, strict NPC state lock (with instant unfreeze on hit/ragdoll/death), and NPCs keeping their dance when you exit your emote until unlocked (`Y` / Triangle / Reset).
-- Wheel slow-motion and bottom status/sync popups **OFF by default**.
+> **Requires VISE 0.6.2+** (ABI 1.7) on **VODKA 0.7.6+** or **larp-more-better 0.6.1+**.
 
 ### Credits
 - Built on **[VISE](https://github.com/letilav0/VISE)** by `letilav0`.

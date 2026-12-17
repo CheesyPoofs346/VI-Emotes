@@ -127,7 +127,7 @@ inline uint32_t joaat(const char* s)
 // ---------------------------------------------------------------------------------------------
 
 enum : uint32_t { kAlignNone = 0, kAlignChild = 1, kAlignParent = 2, kAlignAxis = 3, kModeMask = 3, kPelvis = 4 };
-enum : uint32_t { kClipMetres = 1 };
+enum : uint32_t { kClipMetres = 1, kClipGroundStandingOnly = 2 };
 
 struct Entry {
     uint32_t tag = 0;
@@ -148,9 +148,9 @@ struct Clip {
     Q body;                  // the clip's T-pose body frame (right, forward, up) in S space
     std::vector<Entry> entries;
     std::vector<float> data; // per frame: 3 offset floats + 4 per entry
-    float loop_blend = 0.0f; // tail frames over which multiplicative closure smooths the loop seam
-    V3 loop_off_close{};     // off[loop_start] - off[frames - 1]
-    std::vector<Q> loop_q_close; // shortest-path mul(q[loop_start], conj(q[frames - 1])), w >= 0
+    float loop_blend = 0.0f; // tail frames over which shortest-path slerp closes the loop seam
+    V3 loop_start_off{};     // off[loop_start]
+    std::vector<Q> loop_start_q; // normalized q[loop_start] per entry
 
     [[nodiscard]] size_t stride() const { return 3 + 4 * entries.size(); }
     [[nodiscard]] float duration() const { return frames > 0 ? frames / fps : 0.0f; }
@@ -203,39 +203,66 @@ struct Clip {
             err = "not a VI Emotes pose file (version 2 or 3)";
             return false;
         }
-        // Precompute C1-smooth multiplicative loop-seam closure so non-cyclic source loops wrap
-        // cleanly without 1-frame bone/root snaps or quaternion hemisphere flips.
+        // Precompute C1-smooth shortest-path loop-seam closure toward loop_start so non-cyclic
+        // source loops wrap cleanly without 1-frame snaps or shoulder/arm wind-up overshoot.
         loop_blend = 0.0f;
-        loop_off_close = {};
-        loop_q_close.clear();
+        loop_start_off = {};
+        loop_start_q.clear();
         if (loop && frames > loop_start + 8u) {
             const size_t n_ent = entries.size();
-            const float* p_end = &data[(frames - 1u) * stride()];
-            const float* p_ls = &data[loop_start * stride()];
-            loop_off_close = {p_ls[0] - p_end[0], p_ls[1] - p_end[1], p_ls[2] - p_end[2]};
-            const float seam_off = len(loop_off_close);
-            loop_q_close.resize(n_ent);
+            const size_t str = stride();
+            const float* p_end = &data[(frames - 1u) * str];
+            const float* p_ls = &data[loop_start * str];
+            loop_start_off = {p_ls[0], p_ls[1], p_ls[2]};
+            const float wrap_off = len(V3{p_ls[0] - p_end[0], p_ls[1] - p_end[1], p_ls[2] - p_end[2]});
+            float max_step_off = 0.0f;
+            for (uint32_t f_i = loop_start; f_i + 1u < frames; ++f_i) {
+                const float* pa = &data[f_i * str];
+                const float* pb = &data[(f_i + 1u) * str];
+                const float d = len(V3{pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]});
+                if (d > max_step_off)
+                    max_step_off = d;
+            }
+            const float seam_off = std::fmax(0.0f, wrap_off - max_step_off * 1.35f - 0.012f);
+            loop_start_q.resize(n_ent);
+            auto abs_qdot = [](const float* a, const float* b) {
+                const float la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
+                const float lb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] + b[3] * b[3]);
+                if (la < 1e-6f || lb < 1e-6f)
+                    return 1.0f;
+                const float d = std::fabs((a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) / (la * lb));
+                return std::fmin(1.0f, d);
+            };
+            std::vector<float> min_step_dot(n_ent, 1.0f);
+            for (uint32_t f_i = loop_start; f_i + 1u < frames; ++f_i) {
+                const float* pa = &data[f_i * str];
+                const float* pb = &data[(f_i + 1u) * str];
+                for (size_t i = 0; i < n_ent; ++i) {
+                    const float d = abs_qdot(pa + 3 + 4 * i, pb + 3 + 4 * i);
+                    if (d < min_step_dot[i])
+                        min_step_dot[i] = d;
+                }
+            }
             float seam_deg = 0.0f;
             for (size_t i = 0; i < n_ent; ++i) {
                 const float* e0 = p_end + 3 + 4 * i;
                 const float* l0 = p_ls + 3 + 4 * i;
-                const Q qe = qnorm(Q{e0[0], e0[1], e0[2], e0[3]});
-                const Q ql = qnorm(Q{l0[0], l0[1], l0[2], l0[3]});
-                Q qc = qnorm(mul(ql, conj(qe)));
-                if (qc.w < 0.0f)
-                    qc = {-qc.x, -qc.y, -qc.z, -qc.w};
-                loop_q_close[i] = qc;
-                const float deg = 2.0f * std::acos(std::fmin(1.0f, qc.w)) * 57.29578f;
-                if (deg > seam_deg)
-                    seam_deg = deg;
+                loop_start_q[i] = qnorm(Q{l0[0], l0[1], l0[2], l0[3]});
+                const float wrap_deg = 2.0f * std::acos(abs_qdot(e0, l0)) * 57.29578f;
+                const float max_step_deg = 2.0f * std::acos(min_step_dot[i]) * 57.29578f;
+                // Only count excess discontinuity above the bone's own peak in-loop velocity so
+                // fast cyclic loops (e.g. Take the L at 0.8s) are never clipped or softened.
+                const float excess = std::fmax(0.0f, wrap_deg - max_step_deg * 1.35f - 6.0f);
+                if (excess > seam_deg)
+                    seam_deg = excess;
             }
             const float L = static_cast<float>(frames - loop_start);
             if (seam_deg > 90.0f || seam_off > 0.08f)
-                loop_blend = std::fmin(10.0f, L * 0.28f);
+                loop_blend = std::fmin(10.0f, L * 0.25f);
             else if (seam_deg > 25.0f || seam_off > 0.03f)
-                loop_blend = std::fmin(7.0f, L * 0.22f);
-            else if (seam_deg > 5.0f || seam_off > 0.008f)
-                loop_blend = std::fmin(3.0f, L * 0.15f);
+                loop_blend = std::fmin(6.0f, L * 0.18f);
+            else if (seam_deg > 6.0f || seam_off > 0.012f)
+                loop_blend = std::fmin(3.0f, L * 0.12f);
         }
         return true;
     }
@@ -276,7 +303,7 @@ struct Clip {
         }
         float bw = 0.0f;
         float fpos_c = fpos;
-        if (loop && loop_blend > 0.0f && loop_q_close.size() == nb && fpos >= ls) {
+        if (loop && loop_blend > 0.0f && loop_start_q.size() == nb && fpos >= ls) {
             const float L = n - ls;
             const float u = fpos - ls;
             if (u > L - loop_blend) {
@@ -299,10 +326,9 @@ struct Clip {
             out[i] = slerp(Q{q0[0], q0[1], q0[2], q0[3]}, Q{q1[0], q1[1], q1[2], q1[3]}, a);
         }
         if (bw > 0.0f) {
-            off = off + loop_off_close * bw;
-            const Q id{0, 0, 0, 1};
+            off = off * (1.0f - bw) + loop_start_off * bw;
             for (size_t i = 0; i < nb; ++i)
-                out[i] = qnorm(mul(slerp(id, loop_q_close[i], bw), out[i]));
+                out[i] = slerp(out[i], loop_start_q[i], bw);
         }
     }
 };
@@ -342,6 +368,12 @@ struct Retarget {
     std::vector<Q> idle_world_rot;
     std::vector<V3> idle_world_pos;
     int leg_bones[8]{-1, -1, -1, -1, -1, -1, -1, -1}; // L/R Thigh, Calf, Foot, Toe0
+    int arm_bones[2][3]{{-1, -1, -1}, {-1, -1, -1}};  // L/R UpperArm, Forearm, Hand (skeleton bone indices)
+    int arm_clav[2]{-1, -1};                          // L/R Clavicle
+    int arm_clav_write_idx[2]{-1, -1};                // indices into `write` for L/R Clavicle
+    int arm_write_idx[2][3]{{-1, -1, -1}, {-1, -1, -1}}; // indices into `write` for L/R UpperArm, Forearm, Hand
+    float arm_fa_rest_twist[2]{0.0f, 0.0f};           // L/R Forearm bind rest twist around +X (radians)
+    bool arm_hinge_ok[2]{false, false};               // true when anatomical 1-DOF elbow hinge projection applies
     std::vector<int> leg_chain;    // ancestors + leg_bones in parents-first order
     std::vector<int> body_chain;   // ancestors + write + leg_chain in parents-first order
     float leg_length = 0.0f;
@@ -397,7 +429,7 @@ struct Retarget {
         std::vector<Q> sample_q;
         const Q bc = conj(basis);
         float min_clear = 1e9f;
-        const uint32_t step = clip.frames > 400 ? 2u : 1u;
+        const uint32_t step = clip.frames > 1200 ? 2u : 1u;
         for (uint32_t f = 0; f < clip.frames; f += step) {
             V3 off;
             clip.sample(static_cast<float>(f) / clip.fps, off, sample_q);
@@ -405,6 +437,8 @@ struct Retarget {
             o.x = std::fmax(-0.45f, std::fmin(0.45f, o.x));
             o.y = std::fmax(-0.45f, std::fmin(0.45f, o.y));
             o.z = std::fmax(-0.90f, std::fmin(0.55f, o.z));
+            if ((clip.flags & kClipGroundStandingOnly) && dot(o, up_axis) < -0.20f)
+                continue;
 
             for (int b : leg_chain) {
                 const int p = s.parent[b];
@@ -611,11 +645,21 @@ struct Retarget {
             return -1;
         };
         const int head = bone_of("SKEL_Head"), la = bone_of("SKEL_L_UpperArm"), ra = bone_of("SKEL_R_UpperArm");
+        const int lc_cl = bone_of("SKEL_L_Clavicle"), lfa = bone_of("SKEL_L_Forearm"), lhd = bone_of("SKEL_L_Hand");
+        const int rc_cl = bone_of("SKEL_R_Clavicle"), rfa = bone_of("SKEL_R_Forearm"), rhd = bone_of("SKEL_R_Hand");
         const int lt = bone_of("SKEL_L_Thigh"), lc = bone_of("SKEL_L_Calf"), lf = bone_of("SKEL_L_Foot"), lto = bone_of("SKEL_L_Toe0");
         const int rt = bone_of("SKEL_R_Thigh"), rc = bone_of("SKEL_R_Calf"), rf = bone_of("SKEL_R_Foot"), rto = bone_of("SKEL_R_Toe0");
         body_bones[0] = head;
         body_bones[1] = la;
         body_bones[2] = ra;
+        arm_clav[0] = lc_cl;
+        arm_clav[1] = rc_cl;
+        arm_bones[0][0] = la;
+        arm_bones[0][1] = lfa;
+        arm_bones[0][2] = lhd;
+        arm_bones[1][0] = ra;
+        arm_bones[1][1] = rfa;
+        arm_bones[1][2] = rhd;
         leg_bones[0] = lt;
         leg_bones[1] = lc;
         leg_bones[2] = lf;
@@ -770,6 +814,55 @@ struct Retarget {
                 write.push_back(b);
         world.assign(bones, Q{});
 
+        // Precompute arm write-indices and GTA VI's own forearm rest twist around +X from s.bind_rot
+        // so evaluate() can enforce an exact anatomical 1-DOF +Z elbow hinge on all v3 clips.
+        for (int side = 0; side < 2; ++side) {
+            arm_hinge_ok[side] = false;
+            arm_fa_rest_twist[side] = 0.0f;
+            arm_clav_write_idx[side] = -1;
+            if (arm_clav[side] >= 0) {
+                for (size_t wi = 0; wi < write.size(); ++wi) {
+                    if (write[wi] == arm_clav[side]) {
+                        arm_clav_write_idx[side] = static_cast<int>(wi);
+                        break;
+                    }
+                }
+            }
+            for (int k = 0; k < 3; ++k) {
+                arm_write_idx[side][k] = -1;
+                const int ab = arm_bones[side][k];
+                if (ab >= 0) {
+                    for (size_t wi = 0; wi < write.size(); ++wi) {
+                        if (write[wi] == ab) {
+                            arm_write_idx[side][k] = static_cast<int>(wi);
+                            break;
+                        }
+                    }
+                }
+            }
+            const int ua = arm_bones[side][0];
+            const int fa = arm_bones[side][1];
+            if (clip.version >= 3 && ua >= 0 && fa >= 0 && s.parent[fa] == ua && arm_write_idx[side][0] >= 0 &&
+                arm_write_idx[side][1] >= 0) {
+                const int eu = bone_entry[ua];
+                const int ef = bone_entry[fa];
+                // Only apply when UpperArm and Forearm share RAGE's native +X axis convention (axis_fix ~ identity)
+                if (eu >= 0 && ef >= 0 && std::fabs(axis_fix[eu].w) > 0.99f && std::fabs(axis_fix[ef].w) > 0.99f) {
+                    const Q bq = qnorm(s.bind_rot[fa]);
+                    const V3 fx = rotate(bq, V3{1, 0, 0});
+                    const float b_bend = std::atan2(fx.y, fx.x);
+                    const Q rz_inv{0, 0, std::sin(-0.5f * b_bend), std::cos(-0.5f * b_bend)};
+                    Q rem = qnorm(mul(rz_inv, bq));
+                    if (rem.w < 0.0f)
+                        rem = {-rem.x, -rem.y, -rem.z, -rem.w};
+                    float tw = 2.0f * std::atan2(rem.x, rem.w);
+                    tw = std::fmax(-0.35f, std::fmin(0.35f, tw));
+                    arm_fa_rest_twist[side] = tw;
+                    arm_hinge_ok[side] = true;
+                }
+            }
+        }
+
         // Build leg chain (parents-first) for fast foot-height grounding
         std::vector<char> in_leg(bones, 0);
         auto mark_anc = [&](int b) {
@@ -861,7 +954,160 @@ struct Retarget {
             } else {
                 world[b] = qnorm(mul(pw, s.bind_rot[b]));
             }
-            out_rot[i] = qnorm(mul(conj(pw), world[b]));
+            Q lq = qnorm(mul(conj(pw), world[b]));
+            // Keep local rotation in the positive hemisphere relative to bind_rot so RAGE
+            // crExpressions (RB_* shoulder/forearm roll bones & MH_* helpers) never see a
+            // double-cover sign flip (-q) that twists deltoids or forearms 180 deg.
+            if (qdot(lq, s.bind_rot[b]) < 0.0f)
+                lq = {-lq.x, -lq.y, -lq.z, -lq.w};
+            out_rot[i] = lq;
+        }
+        // Anatomical 1-DOF +Z elbow hinge projection for v3 clips:
+        // Strips any off-plane elbow bend or forearm axial twist out of SKEL_L/R_Forearm
+        // (matching RAGE's native forearm hinge so elbows and forearms never candy-wrapper
+        // or bend sideways), while preserving exact 3D elbow/wrist positions and Hand orientation.
+        if (clip.version >= 3) {
+            auto axis_angle = [](V3 ax, float rad) -> Q {
+                const float h = 0.5f * rad;
+                const float sh = std::sin(h);
+                return qnorm({ax.x * sh, ax.y * sh, ax.z * sh, std::cos(h)});
+            };
+            for (int side = 0; side < 2; ++side) {
+                if (!arm_hinge_ok[side])
+                    continue;
+                const int wi_u = arm_write_idx[side][0];
+                const int wi_f = arm_write_idx[side][1];
+                const int wi_h = arm_write_idx[side][2];
+                if (writable && (!writable[wi_u] || !writable[wi_f]))
+                    continue;
+                const int bu = arm_bones[side][0];
+                const int bf = arm_bones[side][1];
+                const Q w_ua = world[bu];
+                const Q w_fa = world[bf];
+                // Measure raw local forearm deviation from anatomical 1-DOF +Z hinge:
+                // Only engage projection when the clip actually has off-plane elbow bend,
+                // hyperextension, or forearm axial twist (so clean clips pass untouched).
+                const Q raw_lq = qnorm(mul(conj(w_ua), w_fa));
+                const V3 raw_fx = rotate(raw_lq, V3{1, 0, 0});
+                const float raw_bend = std::atan2(raw_fx.y, raw_fx.x);
+                const float raw_offz = std::fabs(std::asin(std::fmax(-1.0f, std::fmin(1.0f, raw_fx.z))));
+                const Q raw_rz_inv{0, 0, std::sin(-0.5f * raw_bend), std::cos(-0.5f * raw_bend)};
+                Q raw_rem = qnorm(mul(raw_rz_inv, raw_lq));
+                if (raw_rem.w < 0.0f)
+                    raw_rem = {-raw_rem.x, -raw_rem.y, -raw_rem.z, -raw_rem.w};
+                const float raw_tw = 2.0f * std::atan2(raw_rem.x, raw_rem.w);
+                const bool has_real_fa_bind = std::fabs(arm_fa_rest_twist[side]) > 0.01f;
+                const float rest_tw = has_real_fa_bind
+                                          ? arm_fa_rest_twist[side]
+                                          : (side == 0 ? 0.1361357f : -0.1361357f); // RAGE +/-7.8 deg forearm rest roll
+                // On real GTA VI skeletons (fa_tw ~ -1.9/+1.9 deg vs RDR2's +7.8/-7.8 deg), always
+                // align to GTA VI's native forearm hinge twist; on synthetic test skeletons (fa_tw == 0),
+                // only engage when off-plane / twist / hyperextension exceeds anatomical tolerance.
+                float fix_w = 1.0f;
+                if (!has_real_fa_bind) {
+                    const float tw_err = std::fabs(raw_tw - rest_tw);
+                    const float w_off = std::fmax(0.0f, std::fmin(1.0f, (raw_offz - 0.14f) / 0.14f));
+                    const float w_tw = std::fmax(0.0f, std::fmin(1.0f, (tw_err - 0.21f) / 0.18f));
+                    const float w_hyp = std::fmax(0.0f, std::fmin(1.0f, (-raw_bend - 0.07f) / 0.10f));
+                    fix_w = std::fmax(w_off, std::fmax(w_tw, w_hyp));
+                }
+                // Soft-clamp exaggerated cartoon clavicle shrugs (> 15 deg from GTA VI bind_rot,
+                // smoothly capped ~32 deg) while keeping world[UpperArm] unchanged so arms stay exact
+                // and shoulders never rip out of the socket on GTA VI's realistic human rig.
+                if (has_real_fa_bind) {
+                    const int wi_c = arm_clav_write_idx[side];
+                    const int bc_b = arm_clav[side];
+                    if (wi_c >= 0 && bc_b >= 0 && (!writable || writable[wi_c])) {
+                        const Q bq_c = qnorm(s.bind_rot[bc_b]);
+                        Q dq = qnorm(mul(conj(bq_c), out_rot[wi_c]));
+                        if (dq.w < 0.0f)
+                            dq = {-dq.x, -dq.y, -dq.z, -dq.w};
+                        const float th = 2.0f * std::acos(std::fmin(1.0f, dq.w));
+                        constexpr float kKnee = 0.2618f; // 15 deg
+                        if (th > kKnee) {
+                            const float th_out = kKnee + 0.30f * std::tanh((th - kKnee) / 0.42f); // smooth cap ~32 deg
+                            const float sl = std::sqrt(std::fmax(0.0f, 1.0f - dq.w * dq.w));
+                            if (sl > 1e-5f) {
+                                const float sh = std::sin(0.5f * th_out) / sl;
+                                const Q dq_c{dq.x * sh, dq.y * sh, dq.z * sh, std::cos(0.5f * th_out)};
+                                Q lq_c = qnorm(mul(bq_c, dq_c));
+                                if (qdot(lq_c, s.bind_rot[bc_b]) < 0.0f)
+                                    lq_c = {-lq_c.x, -lq_c.y, -lq_c.z, -lq_c.w};
+                                out_rot[wi_c] = lq_c;
+                                const Q pw_c = parent_world(s.parent[bc_b]);
+                                world[bc_b] = qnorm(mul(pw_c, lq_c));
+                                // Keep world[UpperArm] exact by updating UpperArm's local rotation
+                                const Q pw_u = parent_world(s.parent[bu]);
+                                Q lq_u = qnorm(mul(conj(pw_u), world[bu]));
+                                if (qdot(lq_u, s.bind_rot[bu]) < 0.0f)
+                                    lq_u = {-lq_u.x, -lq_u.y, -lq_u.z, -lq_u.w};
+                                out_rot[wi_u] = lq_u;
+                            }
+                        }
+                    }
+                }
+                if (fix_w <= 1e-4f)
+                    continue;
+                const V3 u = norm(rotate(w_ua, V3{1, 0, 0}));
+                const V3 f = norm(rotate(w_fa, V3{1, 0, 0}));
+                if (len(u) < 0.5f || len(f) < 0.5f)
+                    continue;
+                const float cos_b = std::fmax(-1.0f, std::fmin(1.0f, dot(u, f)));
+                const float bend_3d = std::acos(cos_b);
+                const float b_deg = bend_3d * 57.29578f;
+                V3 z_orig = rotate(w_ua, V3{0, 0, 1});
+                z_orig = norm(z_orig - u * dot(z_orig, u));
+                if (len(z_orig) < 0.5f)
+                    z_orig = norm(cross(u, V3{0, 1, 0}));
+                V3 z_hinge = z_orig;
+                float bend = 0.0f;
+                const V3 c = cross(u, f);
+                const float cl = len(c);
+                if (cl > 1e-4f) {
+                    const V3 z_plane = c * (1.0f / cl);
+                    const float dp = dot(z_orig, z_plane);
+                    if (b_deg < 15.0f && dp < 0.0f) {
+                        z_hinge = z_orig;
+                        bend = 0.0f;
+                    } else {
+                        const float t_b = (dp >= 0.0f) ? std::fmax(0.0f, std::fmin(1.0f, (b_deg - 3.0f) / 12.0f))
+                                                       : std::fmax(0.0f, std::fmin(1.0f, (b_deg - 12.0f) / 20.0f));
+                        const float alpha = t_b * t_b * (3.0f - 2.0f * t_b);
+                        const float ang = std::atan2(dot(cross(z_orig, z_plane), u), std::fmax(-1.0f, std::fmin(1.0f, dp)));
+                        z_hinge = norm(rotate(axis_angle(u, ang * alpha), z_orig));
+                        const V3 y_h = norm(cross(z_hinge, u));
+                        bend = std::fmax(0.0f, std::fmin(2.70526f, std::atan2(dot(f, y_h), dot(f, u)))); // max 155 deg
+                    }
+                }
+                const V3 y_hinge = norm(cross(z_hinge, u));
+                if (len(y_hinge) < 0.5f)
+                    continue;
+                Q w_ua_clean = from_columns(u, y_hinge, z_hinge);
+                if (qdot(w_ua_clean, w_ua) < 0.0f)
+                    w_ua_clean = {-w_ua_clean.x, -w_ua_clean.y, -w_ua_clean.z, -w_ua_clean.w};
+                Q w_fa_clean = qnorm(mul(w_ua_clean, mul(axis_angle(V3{0, 0, 1}, bend), axis_angle(V3{1, 0, 0}, rest_tw))));
+                if (qdot(w_fa_clean, w_fa) < 0.0f)
+                    w_fa_clean = {-w_fa_clean.x, -w_fa_clean.y, -w_fa_clean.z, -w_fa_clean.w};
+                const Q w_ua2 = (fix_w >= 0.999f) ? w_ua_clean : slerp(w_ua, w_ua_clean, fix_w);
+                const Q w_fa2 = (fix_w >= 0.999f) ? w_fa_clean : slerp(w_fa, w_fa_clean, fix_w);
+                world[bu] = w_ua2;
+                world[bf] = w_fa2;
+                // Recompute local rotations for UpperArm, Forearm, and Hand (Hand keeps exact world orientation)
+                auto write_local = [&](int wi, int b) {
+                    const Q pw = parent_world(s.parent[b]);
+                    Q lq = qnorm(mul(conj(pw), world[b]));
+                    if (qdot(lq, s.bind_rot[b]) < 0.0f)
+                        lq = {-lq.x, -lq.y, -lq.z, -lq.w};
+                    out_rot[wi] = lq;
+                };
+                write_local(wi_u, bu);
+                write_local(wi_f, bf);
+                if (wi_h >= 0 && (!writable || writable[wi_h])) {
+                    const int bh = arm_bones[side][2];
+                    if (bh >= 0 && s.parent[bh] == bf)
+                        write_local(wi_h, bh);
+                }
+            }
         }
         V3 o = rotate(basis, off) * scale;
         if (clip.flags & kClipMetres) {

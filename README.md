@@ -6,7 +6,10 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 
 ## Features
 
-- **118 Emotes (15 Wheel Pages)** retargeted onto GTA VI's live ped skeleton via a native C++20 pose engine (`vi-emotes-pose.asi`), including 3 new Fortnite emotes on Page 1 (**BIRDBRAIN**, **Miku Miku ni Shite Ageru**, and traversal **Peko Rap**).
+- **129 Emotes (17 Wheel Pages)** retargeted onto GTA VI's live ped skeleton via a native C++20 pose engine (`vi-emotes-pose.asi`), including **14 new Fortnite emotes** on the first pages: **Office Chariot** *(Experimental Prop Emote)*, **BIRDBRAIN**, **Miku Miku ni Shite Ageru**, **Peko Rap** *(traversal)*, **PINKY UP**, **IShowFlip**, **REDRED**, **SHE DID IT AGAIN**, **She Bugging (Whatchu Gonna Do)**, **Music Box Mannequin** *(traversal)*, **Cry For Me**, **6 Foot 7 Foot**, **It's Me**, and **Jump**.
+- **Experimental Prop Emote Engine (`EXP` badge)**: spawns, ground-aligns, and live-tracks GTA VI world props directly onto the ped's real-time skeleton (`SKEL_L_Thigh` / `SKEL_R_Thigh`) with zero timer drift — debuting with **Office Chariot** *(marked `EXP` / `EXPERIMENTAL PROP` on the wheel)*.
+- **Zero-Stutter Emote Switching & Seamless Blends**: asynchronous background WAV loader in XAudio2, 64-clip RAM cache, background wheel icon pre-warming, and eliminated crossed-arms GTA idle pose flashes between emote switches.
+- **Improved Arm, Shoulder & Cloth Stability**: eliminated progressive shoulder/forearm twist drift across loops and emote switches while keeping shirt sleeves and simulated cloth clean.
 - **True Pause Menu Sync (Audio + Animation)**: built-in XAudio2 gapless intro+loop music engine with an OS-level GTA VI pause-state watcher — opening the Pause Menu freezes both the song and every dancing skeleton on the exact frame/sample and resumes in lockstep when unpaused.
 - **Walking / Traversal Emotes** (`W` or Left Stick): seamless phase-matched transitions between standing and moving clips with steady, slope-safe locomotion speed.
 - **Simulated Cloth & Expressions Sync**: hooks GTA VI's `cloth_job` (`0x048B0590`), `crExpressions` (`0x0435EC20`), `eval_pose` (`0x04DA5740`), and LOD `fast_pose_job` (`0x048AB040`) so clothing physics and muscle/roll helpers follow every emote cleanly.
@@ -16,7 +19,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
   - **Persistent Sync**: synced NPCs keep dancing even after you exit your own emote (e.g., jumping or moving) until you manually unlock them (`Y` / Triangle or Reset).
 - **Reset / Unstuck Button**: instant recovery (`R` on keyboard, `Square` / `X` on controller inside the wheel, or VISE menu) stops all audio, clears any stuck state, and releases all synced NPCs.
 - **Seamless Cyclic Loops & Post-Pose IK Guard**: C1-smooth multiplicative loop-seam closure plus Arm & Head/Look-At IK suppression so camera movement never twists arms or head.
-- **Full Keyboard + Mouse & Controller Support**: Fortnite-style mouse-wheel page switching, live in-game rebinding for both KB/Mouse and controller from the VISE menu, automatic vehicle-safe wheel toggle (off in vehicles by default so it never interferes with the car radio), plus native PlayStation (DualSense / DualShock) and Xbox controller bindings.
+- **Full Keyboard + Mouse & Controller Support**: Fortnite-style mouse-wheel page switching, live in-game rebinding for both KB/Mouse and controller from the VISE menu, clean VISE/Kerosene input suppression while the wheel is open (`L1`/`R1` page cycling no longer conflicts with other menus), automatic vehicle-safe wheel toggle (off in vehicles by default so it never interferes with the car radio), optional **`Quick-tap emote`** mode (off by default — hold-only wheel prevents accidental emotes in menus/phone), plus native PlayStation (DualSense / DualShock) and Xbox controller bindings.
 - **Clean HUD & VISE Menu Integration** (`Insert > Extensions & Custom Menus > VI Emotes`): wheel slow-motion and bottom status/sync popups are off by default and toggleable in the menu.
 
 ## Installation
@@ -35,8 +38,8 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 ### Step 2: Install VI Emotes
 
 1. Download from the [Releases](https://github.com/skicarver522/VI-Emotes/releases) page:
-   - **Fresh install:** **`VI-Emotes-v1.1.1.zip`** (full package with all 118 emotes, audio, icons, and plugin).
-   - **Already on v1.1:** **`VI-Emotes-v1.1.1-hotfix.zip`** (tiny script-only patch — just overwrite `scripts/`).
+   - **Fresh install:** **`VI-Emotes-v1.2.zip`** (full package with all 129 emotes, audio, icons, and plugin).
+   - **Already on v1.1 / v1.1.1:** **`VI-Emotes-v1.2-update.zip`** (lightweight update pack with the updated `vi-emotes-pose.asi`, scripts, fixed clips, and all 11 new emotes — just extract & overwrite).
 2. Extract the archive directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`) so the files land in:
    ```
    plugins/vi-emotes-pose.asi
@@ -48,7 +51,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
    scripts/vi_emotes/rdr/...
    scripts/vi_emotes/ui/...
    ```
-3. Launch the game. Look for `vi-emotes-pose: ready (..., xaudio2 music ready, pause watcher ready)` and `[VI Emotes] body animations: vi-emotes-pose 1.0.4` in `vise.log`.
+3. Launch the game. Look for `vi-emotes-pose: ready (..., xaudio2 music ready, pause watcher ready)` and `[VI Emotes] body animations: vi-emotes-pose 1.0.15` in `vise.log`.
 
 ## Controls
 
@@ -56,7 +59,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 | Input | Action |
 |---|---|
 | **Hold `B`** | Open emote wheel (release to play selected emote) |
-| **Tap `B`** | Stop player emote / replay last emote |
+| **Tap `B`** *(optional)* | Stop player emote / replay last emote *(enable `Quick-tap emote` in VISE menu; OFF by default)* |
 | **`1`–`8`** / **Mouse** | Select wheel slot (`0` clears selection) |
 | **Mouse Wheel** / **`, .`** / **`PgUp` `PgDn`** | Previous / next wheel page |
 | **`Y`** | Toggle Party Mode (NPC sync ON/OFF & unlock synced NPCs) |
@@ -68,7 +71,7 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 | Input | Action |
 |---|---|
 | **Hold `D-Pad Left`** | Open emote wheel (release to play) |
-| **Tap `D-Pad Left`** | Stop player emote / replay last emote |
+| **Tap `D-Pad Left`** *(optional)* | Stop player emote / replay last emote *(enable `Quick-tap emote` in VISE menu; OFF by default)* |
 | **Right Stick** | Aim wheel slot |
 | **`L1` / `R1`** (`LB` / `RB`) | Previous / next wheel page |
 | **`Circle`** (`B`) | Cancel wheel |
@@ -108,7 +111,7 @@ poseplug\build\test_v3.exe path\to\clip.vian
 ## Repository Layout
 
 - `scripts/vi_emotes.luau` — Wheel UI/HUD, keyboard/mouse/controller input, traversal locomotion, audio bridge, Party Mode NPC sync, Reset/Unstuck, and VISE menu integration.
-- `scripts/lib/vi_emotes_rdr.luau` — 118-emote catalog metadata.
+- `scripts/lib/vi_emotes_rdr.luau` — 129-emote catalog metadata.
 - `poseplug/src/plugin.cpp` — Native VISE plugin (pose/fast-pose/expr/cloth hooks, spatial ped grid + pool scanner, mouse wheel hook, XAudio2 gapless music player, OS-level GTA VI pause-state watcher, per-slot frame dedup).
 - `poseplug/src/pose_core.hpp` — Pure C++20 `.vian` loader, C1 cyclic loop closure, RAGE skeleton retargeter, live root & missing-track FK compensation, and foot grounding.
 - `poseplug/test/` — Offline mathematical verification suite.
