@@ -3211,7 +3211,8 @@ do
         push_tex(RDR_DIR .. `wheel_sel{i}.png`)
     end
     for _, e in ipairs(rdr_emotes) do
-        push_tex(e.icon)
+        local region = if has_icons then ICON_ATLAS.icons[e.id] else nil
+        push_tex(if region then region[1] else e.icon)
     end
 end
 
