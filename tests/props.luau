@@ -1,15 +1,16 @@
 -- Real prop-engine functions with a fake world; no game, files or assets changed.
 local fs=require("@lune/fs")
 local luau=require("@lune/luau")
+local Tracks=luau.load(fs.readFile("scripts/lib/vi_emotes_prop_tracks.luau"),{injectGlobals=true})()
 local source=fs.readFile("scripts/vi_emotes.luau")
 luau.compile(source)
 local first=assert(source:find("type PropDef =",1,true))
 local last=assert(source:find("-- NPC sync",first,true))
-local chunk=source:sub(first,last-1).."\nreturn {start=prop_start,stop=prop_stop,stop_all=prop_stop_all,tick=prop_tick,states=ped_props,defs=PROP_DEFS,count=prop_guest_count}"
+local chunk=source:sub(first,last-1).."\nreturn {start=prop_start,stop=prop_stop,stop_all=prop_stop_all,tick=prop_tick,states=ped_props,defs=PROP_DEFS,count=prop_guest_count,ready=function(v)prop_tracks_ready=v end,reply=prop_accept_reference}"
 local passed=0
 local function check(name,fn) fn(); passed+=1; print("PASS "..name) end
 local function fixture()
-    local f={world={},creates=0,deleted={},attached=0,validModel=true,delay=false,bones=true}
+    local f={world={},creates=0,deleted={},attached=0,validModel=true,delay=false,bones=true,requests={}}
     local function handle(n) return string.format("obj%013d",n) end
     local function coords(h)
         local o=f.world[h]
@@ -17,8 +18,14 @@ local function fixture()
         return 0,0,1
     end
     local env={TAG="test ",exists=function(h) return f.world[h]~=nil or h:sub(1,3)=="ped" end,
-        coords=coords,is_game_paused=function() return false end,
+        coords=coords,is_game_paused=function() return f.paused==true end,
+        PropTracks=Tracks,hex_handle=function(h)return string.rep("0",32-#h)..h end,
+        require=function(name)
+            assert(name=="vi_emotes_prop_baller")
+            return {fps=30,frames=3,tag=1,data="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgD8AAIBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/"}
+        end,
         vise={joaat=function(n) return n end,mm3_64=function(n) return n end,log=function() end,
+            events={emit=function(_,msg)table.insert(f.requests,msg)end},
             native={handle_valid=function(h) return type(h)=="string" and #h==16 end}},
     }
     env.call=function(name,sig,...)
@@ -39,7 +46,7 @@ local function fixture()
         elseif name=="PED::GET_PED_BONE_INDEX" then return true,if f.bones then 1 else -1
         elseif name=="ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE" then return true,0,0,0
         elseif name=="OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY" then f.world[a[1]].z=0; return true,true
-        elseif name=="ENTITY::ATTACH_ENTITY_TO_ENTITY" then f.attached+=1; return true
+        elseif name=="ENTITY::ATTACH_ENTITY_TO_ENTITY" then f.attached+=1; f.last_attachment=a; return true
         elseif name=="OBJECT::DELETE_OBJECT" then
             local h=buffer.readstring(a[1],0,16); f.deleted[h]=true; f.world[h]=nil; return true
         end
@@ -82,5 +89,20 @@ check("guest budget counts NPCs, not their individual prop slots",function()
     assert(f.engine.count()==12); assert(f.creates==24)
     f.engine.start("ped13",{id="multi"},false); assert(f.creates==24)
     f.engine.start("pedplayer",{id="multi"},true); assert(f.creates==26)
+end)
+check("animated props wait for the matching ped and clip calibration",function()
+    local f=fixture();local d=table.clone(f.engine.defs.officechariot)
+    d.motion="vi_emotes_prop_baller";d.bone="SKEL_R_Hand";d.ground_align=false;d.track_hips=false
+    f.engine.defs.motion=d
+    f.engine.start("ped1",{id="motion"},true);assert(next(f.engine.states)==nil)
+    f.engine.ready(true);f.engine.start("ped1",{id="motion"},true)
+    assert(f.creates==0 and #f.requests==1)
+    local reply={ped=string.rep("0",28).."ped1",clip="other",tag="1",qx="0",qy="0",qz="0",qw="1",elapsed="0",rate="1",scale="1",fps="30",frames="3",loop_start="0",loop_blend="0",loop="1"}
+    f.engine.reply(reply);f:advance(.01);assert(f.creates==0)
+    reply.clip="motion";f.engine.reply(reply);f:advance(.1)
+    assert(f.creates==1 and f.attached>0)
+    local count=f.attached;f.paused=true;f:advance(.5);assert(f.attached==count)
+    f.paused=false;f:advance(.05);assert(f.attached>count)
+    f.engine.stop_all();assert(next(f.world)==nil)
 end)
 print(`{passed} prop lifecycle tests passed.`)

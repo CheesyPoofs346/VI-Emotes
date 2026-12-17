@@ -1,3 +1,11 @@
+# Unreleased — Native prop motion
+
+- Added Baller's original basketball model support and recovered helper-socket motion.
+- Added per-character bone calibration and prop playback that follows the pose clock, loops and pause state.
+- Added pose plugin 1.2.0's prop calibration API. The existing chair and body retargeting remain supported.
+
+This is a development build. Native asset loading and appearance still need gameplay verification. The other Fortnite props are not enabled by this change.
+
 # 1.3.1 — Finger correction
 
 - Fixed the finger chains in the 1,158 imported animations. Palm bones now map to the palm, and each finger joint reaches its matching joint, including the fingertips.

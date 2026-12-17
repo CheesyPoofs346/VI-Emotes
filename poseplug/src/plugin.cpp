@@ -2511,7 +2511,7 @@ void VISE_CALL on_event(void*, vise_str_view_t, vise_str_view_t payload)
     const std::string_view json(payload.data ? payload.data : "", payload.len);
     const std::string cmd = json_str(json, "cmd");
     if (cmd == "hello") {
-        status(R"({"cmd":"ready","version":"1.1.0","music":"1"})");
+        status(R"({"cmd":"ready","version":"1.2.0","music":"1","prop_tracks":"1"})");
         return;
     }
     if (cmd == "pause") {
@@ -2647,6 +2647,46 @@ void VISE_CALL on_event(void*, vise_str_view_t, vise_str_view_t payload)
                         cur->rate.store(std::fmax(0.25f, std::fmin(2.20f, r)), std::memory_order_relaxed);
                 }
             }
+        }
+        return;
+    }
+    if (cmd == "prop_reference") {
+        const std::string hex = json_str(json, "ped");
+        const std::string tag_text = json_str(json, "tag");
+        uint8_t handle[16];
+        if (!parse_handle(hex, handle) || tag_text.empty())
+            return;
+        char* end = nullptr;
+        const unsigned long long tag_value = std::strtoull(tag_text.c_str(), &end, 10);
+        if (!end || *end || tag_value > UINT32_MAX)
+            return;
+        Slot* sl = slot_of(handle);
+        Active* a = sl ? sl->cur.load(std::memory_order_acquire) : nullptr;
+        if (!a || a->prep.load(std::memory_order_acquire) != 1 || !a->clip ||
+            a->clip_name != json_str(json, "clip"))
+            return;
+        // A prop's source bone frame must be calibrated to this ped's actual
+        // bone convention. Never copy a player's cached rotation onto NPCs.
+        std::unique_lock<std::mutex> lock(a->mtx, std::try_to_lock);
+        if (!lock.owns_lock() || a->finished.load(std::memory_order_acquire))
+            return;
+        for (size_t e = 0; e < a->clip->entries.size(); ++e) {
+            if (a->clip->entries[e].tag != static_cast<uint32_t>(tag_value) ||
+                e >= a->rt.axis_fix.size() || e >= a->skel.entry_bone.size() || a->skel.entry_bone[e] < 0)
+                continue;
+            const Q q = qnorm(a->rt.axis_fix[e]);
+            char response[640];
+            std::snprintf(response, sizeof(response),
+                "{\"cmd\":\"prop_reference\",\"ped\":\"%s\",\"clip\":\"%s\",\"tag\":\"%u\","
+                "\"qx\":\"%.9g\",\"qy\":\"%.9g\",\"qz\":\"%.9g\",\"qw\":\"%.9g\","
+                "\"elapsed\":\"%.9g\",\"rate\":\"%.9g\",\"scale\":\"%.9g\","
+                "\"fps\":\"%.9g\",\"frames\":\"%u\",\"loop_start\":\"%u\",\"loop_blend\":\"%.9g\",\"loop\":\"%d\"}",
+                hex.c_str(), a->clip_name.c_str(), static_cast<uint32_t>(tag_value), q.x, q.y, q.z, q.w,
+                a->anim_t, a->rate.load(std::memory_order_relaxed), a->rt.scale,
+                a->clip->fps, a->clip->frames, a->clip->loop_start, a->clip->loop_blend, a->clip->loop ? 1 : 0);
+            lock.unlock();
+            status(response);
+            return;
         }
         return;
     }
@@ -2855,7 +2895,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return st;
     if (g.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto st = vise::fill_info(info, "vi-emotes-pose", "1.1.0", "VI Emotes"); st != VISE_OK)
+    if (const auto st = vise::fill_info(info, "vi-emotes-pose", "1.2.0", "VI Emotes"); st != VISE_OK)
         return st;
     g.host = api;
     g.self_pid = GetCurrentProcessId();

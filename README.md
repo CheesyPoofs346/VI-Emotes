@@ -1,5 +1,7 @@
 # VI Emotes - ALL Fortnite Emotes
 
+This branch contains the Baller prop test. Use the [1.3.1 release](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-fingers-1.3.1) for the published update. The new native prop assets are still being tested.
+
 Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1.0.2.1)** running on **VODKA 0.7.6+** or **larp-more-better 0.6.1+** with **[VISE 0.6.2+](https://github.com/letilav0/VISE)**.
 
 > Documentazione in italiano disponibile in [`scripts/vi_emotes/LEGGIMI.txt`](scripts/vi_emotes/LEGGIMI.txt).

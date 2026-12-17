@@ -820,6 +820,7 @@ end
 -- Emote Props (spawns, ground-aligns, attaches & animates GTA VI world props)
 -- ---------------------------------------------------------------------------
 
+local PropTracks = require("vi_emotes_prop_tracks")
 type PropDef = {
     models: { string },
     bone: string?,          -- nil = ped root (-1, flat on ground); or bone tag e.g. "SKEL_R_Hand"
@@ -835,6 +836,7 @@ type PropDef = {
     seat_z_max: number?,    -- ped-local hip Z below which ped is seated (above = hold idle_yaw during jump-in)
     idle_yaw: number?,      -- waiting yaw (deg relative to ped forward) before ped lands on seat
     max_guests: number?,
+    motion: string?,        -- module with the source socket's canonical-space track
 }
 
 local PROP_DEFS: { [string]: PropDef | { PropDef } } = {
@@ -865,6 +867,14 @@ local PROP_DEFS: { [string]: PropDef | { PropDef } } = {
 -- Imported Office Chariot already exists in the expanded catalog. Reuse the
 -- upstream chair definition instead of adding another copy of the dance.
 PROP_DEFS["fn_office_chariot_32e8126a"] = PROP_DEFS.officechariot
+PROP_DEFS["fn_baller_3ed2cdbd"] = {
+    models = { "vi_emote_basketball" },
+    bone = "SKEL_R_Hand",
+    ox = 0, oy = 0, oz = 0,
+    rx = 0, ry = 0, rz = 0,
+    motion = "vi_emotes_prop_baller",
+    max_guests = 6,
+}
 
 type PedPropState = {
     ped: string,
@@ -888,9 +898,17 @@ type PedPropState = {
     last_dx: number,
     last_dy: number,
     last_yaw: number,
+    clip: string?,
+    motion: any?,
+    reference: any?,
+    reference_at: number?,
+    reference_requested: number?,
 }
 
 local prop_clock = 0.0
+local prop_motion_clock = 0.0
+local prop_tracks_ready = false
+local prop_request_reference
 local prop_sweep_t = 0.0
 local ped_props: { [string]: PedPropState } = {}
 local prop_held: { [string]: string } = {}
@@ -1017,6 +1035,11 @@ local function prop_pick_model(def: PropDef, start_i: number): (number?, string?
 end
 
 local function prop_request_spawn(ped: string, st: PedPropState): boolean
+    if st.motion and not st.reference then
+        prop_request_reference(st)
+        st.spawn_t=prop_clock
+        return true
+    end
     if not st.model_hash then
         return false
     end
@@ -1041,23 +1064,64 @@ local function prop_request_spawn(ped: string, st: PedPropState): boolean
     return true
 end
 
+prop_request_reference = function(st: PedPropState)
+    if not st.motion or not st.clip or prop_clock-(st.reference_requested or -10)<0.25 then return end
+    st.reference_requested=prop_clock
+    pcall(vise.events.emit,"vi_emotes:pose",{cmd="prop_reference",ped=hex_handle(st.ped),clip=st.clip,tag=tostring(st.motion.tag)})
+end
+
+local function prop_load_motion(name: string)
+    if name=="vi_emotes_prop_baller" then return require("vi_emotes_prop_baller") end
+    error("Unknown prop motion module: "..name)
+end
+
+local function prop_accept_reference(msg)
+    for _,st in pairs(ped_props)do
+        if st.motion and hex_handle(st.ped)==msg.ped and st.clip==msg.clip and tostring(st.motion.tag)==msg.tag then
+            local fields={"qx","qy","qz","qw","elapsed","rate","scale","fps","frames","loop_start","loop_blend"}
+            local r={}
+            for _,name in ipairs(fields)do
+                local value=tonumber(msg[name])
+                if not value or value~=value or math.abs(value)>1e20 then return end
+                r[name]=value
+            end
+            if r.frames~=st.motion.frames or r.fps~=st.motion.fps or r.loop_start<0 or r.loop_start>=r.frames or r.scale<=0 or r.scale>=5 then return end
+            r.loop=msg.loop=="1";st.reference=r;st.reference_at=prop_motion_clock
+        end
+    end
+end
+
 local function prop_attach_now(ped: string, st: PedPropState, dx: number, dy: number, yaw_deg: number)
     if not st.obj then
         return
     end
     local d = st.def
+    local ox,oy,oz=d.ox+dx,d.oy+dy,st.oz
+    local rx,ry,rz=math.rad(d.rx),math.rad(d.ry),math.rad(yaw_deg)
+    if st.motion then
+        prop_request_reference(st)
+        local r=st.reference
+        if not r then return end
+        local elapsed=r.elapsed+math.max(0,prop_motion_clock-(st.reference_at or prop_motion_clock))*r.rate
+        local ok,p,q=pcall(PropTracks.sample,st.motion,r,elapsed)
+        if not ok then return end
+        ok,p,q=pcall(PropTracks.attach,p,q,{r.qx,r.qy,r.qz,r.qw},r.scale)
+        if not ok then return end
+        ox,oy,oz=p[1],p[2],p[3]
+        rx,ry,rz=PropTracks.euler_zxy(q)
+    end
     call(
         "ENTITY::ATTACH_ENTITY_TO_ENTITY",
         "h,h,i32,v3,v3,b,b,b,b,i32->",
         st.obj :: string,
         ped,
         st.bone_idx,
-        d.ox + dx,
-        d.oy + dy,
-        st.oz,
-        math.rad(d.rx),
-        math.rad(d.ry),
-        math.rad(yaw_deg),
+        ox,
+        oy,
+        oz,
+        rx,
+        ry,
+        rz,
         false,
         false,
         false,
@@ -1114,6 +1178,14 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
         existing.last_yaw = -99999.0
         return
     end
+    local motion=nil
+    if def.motion then
+        if not prop_tracks_ready then return end
+        local ok,source=pcall(prop_load_motion,def.motion)
+        if not ok then vise.log(TAG.."prop track unavailable: "..def.motion);return end
+        ok,motion=pcall(PropTracks.decode,source)
+        if not ok then vise.log(TAG.."invalid prop track: "..def.motion);return end
+    end
     local has_guest = false
     for _, other in pairs(ped_props) do if other.ped == ped then has_guest = true; break end end
     if not is_player and not has_guest and prop_guest_count() >= (def.max_guests or 12) then
@@ -1155,6 +1227,8 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
         last_dx = -99999.0,
         last_dy = -99999.0,
         last_yaw = -99999.0,
+        clip = emote.pose or emote.id,
+        motion = motion,
     }
     if def.track_hips then
         prop_resolve_hip_bones(ped, st)
@@ -1178,6 +1252,7 @@ end
 local function prop_tick(step: number)
     prop_clock += step
     local paused = is_game_paused()
+    if not paused then prop_motion_clock+=step end
     local dead_peds = {}
     for _, st in pairs(ped_props) do
         local ped = st.ped
@@ -1247,6 +1322,8 @@ local function prop_tick(step: number)
                 end
                 st.tries = 0
                 prop_request_spawn(ped, st)
+            elseif st.motion and not paused then
+                prop_attach_now(ped,st,0,0,0)
             elseif st.def.track_hips and not paused then
                 local dx, dy, rel_yaw = prop_live_pose(ped, st)
                 local yaw = st.def.rz + rel_yaw
@@ -2058,6 +2135,9 @@ vise.events.on("vi_emotes:pose_status", function(msg: any)
         end
         pose.ready = true
         pose.music_ready = msg.music == "1"
+        prop_tracks_ready = msg.prop_tracks == "1"
+    elseif msg.cmd == "prop_reference" then
+        prop_accept_reference(msg)
     elseif msg.cmd == "paused" then
         local was = plugin_paused
         plugin_paused = msg.value == "1"
