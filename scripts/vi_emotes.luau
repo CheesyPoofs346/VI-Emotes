@@ -885,7 +885,7 @@ type PedPropState = {
     model_i: number,
     model_name: string?,
     model_hash: string?,
-    stage: string,          -- "spawning" | "attached" | "failed"
+    stage: string,          -- "waiting_model" | "spawning" | "attached" | "failed"
     obj: string?,
     spawn_at: { number }?,
     spawn_t: number,
@@ -903,6 +903,7 @@ type PedPropState = {
     reference: any?,
     reference_at: number?,
     reference_requested: number?,
+    model_checked_at: number?,
 }
 
 local prop_clock = 0.0
@@ -1174,7 +1175,7 @@ end
 local function prop_start_slot(ped: string, emote, is_player: boolean, def: PropDef, slot: number)
     local key = ped .. ":" .. tostring(slot)
     local existing = ped_props[key]
-    if existing and existing.emote_id == emote.id then
+    if existing and existing.emote_id == emote.id and existing.stage ~= "failed" then
         existing.last_yaw = -99999.0
         return
     end
@@ -1193,8 +1194,7 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
     end
     local mi, mname, mhash = prop_pick_model(def, 1)
     if not mi or not mhash then
-        vise.log(TAG .. "prop: no valid GTA VI model for " .. emote.id)
-        return
+        vise.log(TAG .. "prop model not ready; waiting for " .. emote.id)
     end
     local bone_idx = -1
     if def.bone and def.bone ~= "" and def.bone ~= "root" then
@@ -1212,10 +1212,10 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
         emote_id = emote.id,
         def = def,
         is_player = is_player,
-        model_i = mi,
+        model_i = mi or 0,
         model_name = mname,
         model_hash = mhash,
-        stage = "spawning",
+        stage = if mhash then "spawning" else "waiting_model",
         obj = nil,
         spawn_at = nil,
         spawn_t = prop_clock,
@@ -1234,7 +1234,7 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
         prop_resolve_hip_bones(ped, st)
     end
     ped_props[key] = st
-    prop_request_spawn(ped, st)
+    if mhash then prop_request_spawn(ped, st) end
 end
 
 local function prop_start(ped: string, emote, is_player: boolean)
@@ -1258,6 +1258,20 @@ local function prop_tick(step: number)
         local ped = st.ped
         if not exists(ped) then
             table.insert(dead_peds, ped)
+        elseif st.stage == "waiting_model" then
+            if prop_clock-(st.model_checked_at or -1)>=0.25 then
+                st.model_checked_at=prop_clock
+                local mi,mname,mhash=prop_pick_model(st.def,1)
+                if mi and mhash then
+                    st.model_i,st.model_name,st.model_hash=mi,mname,mhash
+                    st.stage="spawning"
+                    vise.log(TAG.."prop model ready: "..st.emote_id)
+                    prop_request_spawn(ped,st)
+                elseif prop_clock-st.spawn_t>=20 then
+                    st.stage="failed"
+                    vise.log(TAG.."prop model registration timed out: "..st.emote_id)
+                end
+            end
         elseif st.stage == "spawning" then
             if st.spawn_at and st.model_hash then
                 local found = prop_find_at(st.spawn_at, 0.45, st.model_hash, st.spawn_before)
