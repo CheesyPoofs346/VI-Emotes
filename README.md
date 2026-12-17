@@ -6,7 +6,8 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 
 ## Features
 
-- **1,276 Emotes (160 Wheel Pages)** with full animations, audio, and icons: the original 118 plus 1,158 added Fortnite emotes.
+- **1,277 Emotes (160 Wheel Pages)** with full animations, audio, and icons: the original 118, 1,158 added Fortnite emotes, and IShowFlip from upstream v1.2.
+- **Experimental Props**: Office Chariot spawns a GTA VI office chair for you and up to 12 synced NPCs. The engine supports multiple prop objects per emote, follows the live skeleton, and cleans them up when a dance stops or changes.
 - **True Pause Menu Sync (Audio + Animation)**: built-in XAudio2 gapless intro+loop music engine with an OS-level GTA VI pause-state watcher — opening the Pause Menu freezes both the song and every dancing skeleton on the exact frame/sample and resumes in lockstep when unpaused.
 - **Walking / Traversal Emotes** (`W` or Left Stick), including 160 added traversal emotes: seamless phase-matched transitions between standing and moving clips with steady, slope-safe locomotion speed.
 - **Simulated Cloth & Expressions Sync**: hooks GTA VI's `cloth_job` (`0x048B0590`), `crExpressions` (`0x0435EC20`), `eval_pose` (`0x04DA5740`), and LOD `fast_pose_job` (`0x048AB040`) so clothing physics and muscle/roll helpers follow every emote cleanly.
@@ -35,9 +36,9 @@ Fortnite-style emote wheel and custom skeletal pose engine for **GTA VI (build 1
 ### Step 2: Install VI Emotes
 
 1. Download from the [Releases](https://github.com/CheesyPoofs346/VI-Emotes/releases) page:
-   - **Fresh install:** download the [full collection](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-full-1.2.0), then the [1.2.2 update](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-fix-1.2.2).
-   - **Already have the full collection:** download the **1.2.2 update** only. It includes the animation fixes, plugin, scripts, and icons without downloading the music again.
-2. Extract the full archive first, then the **1.2.2 update**, directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`). Overwrite matching files so they land in:
+   - **Fresh install:** download the [full collection](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-full-1.2.0), then the [1.3.0 update](https://github.com/CheesyPoofs346/VI-Emotes/releases/tag/fortnite-props-1.3.0).
+   - **Already have the full collection:** download the **1.3.0 update** only. It includes the animation fixes, plugin, scripts, and icons without downloading the music again.
+2. Extract the full archive first, then the **1.3.0 update**, directly into your **VISE root folder** (VODKA root, or `bin/` on `larp-more-better`). Overwrite matching files so they land in:
    ```
    plugins/vi-emotes-pose.asi
    scripts/vi_emotes.luau
@@ -104,7 +105,7 @@ test-plugin.cmd path\to\clip.vian
 ## Repository Layout
 
 - `scripts/vi_emotes.luau` — Wheel UI/HUD, keyboard/mouse/controller input, traversal locomotion, audio bridge, Party Mode NPC sync, Reset/Unstuck, and VISE menu integration.
-- `scripts/lib/vi_emotes_rdr.luau` — Catalog loader; the 1,276 entries are split across the `vi_emotes_rdr_part*.luau` files.
+- `scripts/lib/vi_emotes_rdr.luau` — Catalog loader; the 1,277 entries are split across the `vi_emotes_rdr_part*.luau` files.
 - `poseplug/src/plugin.cpp` — Native VISE plugin (pose/fast-pose/expr/cloth hooks, spatial ped grid + pool scanner, mouse wheel hook, XAudio2 gapless music player, OS-level GTA VI pause-state watcher, per-slot frame dedup).
 - `poseplug/src/pose_core.hpp` — Pure C++20 `.vian` loader, C1 cyclic loop closure, RAGE skeleton retargeter, live root & missing-track FK compensation, and foot grounding.
 - `poseplug/test/` — Offline mathematical verification suite.

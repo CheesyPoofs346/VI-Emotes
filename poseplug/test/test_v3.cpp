@@ -219,6 +219,8 @@ static int run(const Clip& clip, int convention)
         r.configure_grounding(clip, s, {r.root_bone}, live_rot, live_pos);
         float min_clear = 1e9f;
         for (uint32_t f = 0; f < clip.frames; ++f) {
+            if ((clip.flags & kClipGroundStandingOnly) && clip.data[f * clip.stride() + 2] * r.scale < -0.20f)
+                continue;
             std::vector<Q> rot;
             std::vector<V3> pos;
             r.evaluate(clip, s, f / clip.fps, rot, pos);

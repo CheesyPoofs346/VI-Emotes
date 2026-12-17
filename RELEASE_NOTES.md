@@ -1,3 +1,13 @@
+# 1.3.0 — Experimental props
+
+- Merged upstream v1.2's prop engine, arm stability changes and asynchronous audio loading.
+- Added the Office Chariot chair to the existing imported dance, including NPC sync.
+- Added independent ownership and cleanup for multiple props per dance. Existing world objects are left alone.
+- Added IShowFlip, bringing the catalog to 1,277 emotes. Ten of upstream's eleven additions were already included, so they weren't duplicated.
+- Kept the imported pelvis/spine corrections, music loop trimming, icons, wheel order and NPC recovery fixes.
+
+Office Chariot is the currently configured prop emote. Other Fortnite prop meshes and prop animations still need extraction and conversion.
+
 # VI Emotes 1.2.2
 
 - 1,276 emotes with full animations, audio, and icons, including 1,158 added Fortnite emotes.
