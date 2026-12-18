@@ -51,12 +51,79 @@ function M.decode(source)
     end
     return {fps=source.fps,frames=source.frames,tag=source.tag,bytes=result}
 end
+-- Long tracks decode once in bounded pieces, shared by the player and guests.
+local pending={}
+local cache={}
+function M.request(name,source)
+    if cache[name]then assert(not cache[name].error,cache[name].error);return cache[name]end
+    if not pending[name]then
+        assert(source.fps==30 and type(source.frames)=="number"and source.frames%1==0 and source.frames>0 and source.frames<=100000,"Invalid prop track header")
+        local size=source.frames*28
+        assert(type(source.data)=="string"and #source.data==4*math.ceil(size/3)and not source.data:find("[^A-Za-z0-9+/=]"),"Invalid prop track encoding")
+        pending[name]={source=source,bytes=buffer.create(size),group=1,offset=0,frame=0}
+    end
+    return nil
+end
+function M.cached(name)return cache[name]end
+function M.advance()
+    local name,job=next(pending)
+    if not job then return end
+    local text=job.source.data;local size=buffer.len(job.bytes)
+    local ok,err=pcall(function()
+        if job.group<=#text then
+            local last=math.min(#text,job.group+4*256-1)
+            for i=job.group,last,4 do
+                local a,b,c,d=string.byte(text,i,i+3)
+                assert(digits[a]and digits[b],"Invalid base64 group")
+                local word=digits[a]*262144+digits[b]*4096+(digits[c]or 0)*64+(digits[d]or 0)
+                for shift=16,0,-8 do
+                    if job.offset<size then buffer.writeu8(job.bytes,job.offset,bit32.band(bit32.rshift(word,shift),255));job.offset+=1 end
+                end
+            end
+            job.group=last+1
+        else
+            local last=math.min(job.source.frames-1,job.frame+63)
+            for frame=job.frame,last do
+                local squared=0
+                for i=0,6 do
+                    local x=buffer.readf32(job.bytes,frame*28+i*4);assert(finite(x),"Non-finite prop pose")
+                    if i>=3 then squared+=x*x end
+                end
+                assert(math.abs(squared-1)<.001,"Unnormalized prop pose")
+            end
+            job.frame=last+1
+            if job.frame==job.source.frames then
+                cache[name]={fps=30,frames=job.source.frames,tag=job.source.tag,bytes=job.bytes};pending[name]=nil
+            end
+        end
+    end)
+    if not ok then pending[name]=nil;cache[name]={error=tostring(err)}end
+end
 local function frame(track,index)
     local base=index*28
     return {buffer.readf32(track.bytes,base),buffer.readf32(track.bytes,base+4),buffer.readf32(track.bytes,base+8)},
         {buffer.readf32(track.bytes,base+12),buffer.readf32(track.bytes,base+16),buffer.readf32(track.bytes,base+20),buffer.readf32(track.bytes,base+24)}
 end
 local function lerp(a,b,t)return {a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t,a[3]+(b[3]-a[3])*t}end
+-- Moving originals omit their intro. Rebase their actual clock into the
+-- unchanged full helper track instead of dropping references while walking.
+function M.reference(track,msg,moving)
+    local r={}
+    for _,name in ipairs({"qx","qy","qz","qw","elapsed","rate","scale","fps","frames","loop_start","loop_blend"})do
+        local value=tonumber(msg[name])
+        if not finite(value)or math.abs(value)>1e20 then return nil end
+        r[name]=value
+    end
+    if r.fps~=track.fps or r.frames%1~=0 or r.frames<=0 or r.loop_start%1~=0 or r.loop_start<0 or r.loop_start>=r.frames
+        or r.elapsed<0 or r.rate<=0 or r.rate>4 or r.scale<=0 or r.scale>=5 or r.loop_blend<0 then return nil end
+    local offset=if moving then track.frames-r.frames else 0
+    if offset<0 or r.frames+offset~=track.frames then return nil end
+    r.frames+=offset;r.loop_start+=offset;r.elapsed+=offset/r.fps
+    r.loop=msg.loop=="1"
+    r.prop_contact=msg.prop_contact=="1"
+    r.clip=msg.clip
+    return r
+end
 function M.sample(track,clock,elapsed)
     assert(track.frames==clock.frames and track.fps==clock.fps,"Prop and ped clips differ")
     assert(finite(elapsed)and finite(clock.loop_start)and clock.loop_start>=0 and clock.loop_start<track.frames,"Invalid prop phase")
@@ -77,6 +144,75 @@ function M.attach(position,rotation,fix,scale)
     fix=unit(fix);local inverse={-fix[1],-fix[2],-fix[3],fix[4]}
     local p=rotate(inverse,position)
     return {p[1]*scale,p[2]*scale,p[3]*scale},unit(multiply(inverse,rotation))
+end
+local function subtract(a,b)return {a[1]-b[1],a[2]-b[2],a[3]-b[3]}end
+local function direction(v)
+    local n=math.sqrt(v[1]^2+v[2]^2+v[3]^2)
+    if n<.00001 then return nil end
+    return {v[1]/n,v[2]/n,v[3]/n}
+end
+local function cross(a,b)return {a[2]*b[3]-a[3]*b[2],a[3]*b[1]-a[1]*b[3],a[1]*b[2]-a[2]*b[1]}end
+local function basis_quaternion(x,y,z)
+    local m={{x[1],y[1],z[1]},{x[2],y[2],z[2]},{x[3],y[3],z[3]}}
+    local tr=m[1][1]+m[2][2]+m[3][3]
+    if tr>0 then
+        local s=math.sqrt(tr+1)*2
+        return unit({(m[3][2]-m[2][3])/s,(m[1][3]-m[3][1])/s,(m[2][1]-m[1][2])/s,s/4})
+    end
+    local i=1;if m[2][2]>m[i][i]then i=2 end;if m[3][3]>m[i][i]then i=3 end
+    local j=i%3+1;local k=j%3+1;local s=math.sqrt(1+m[i][i]-m[j][j]-m[k][k])*2
+    local q={0,0,0,0};q[i]=s/4;q[j]=(m[j][i]+m[i][j])/s;q[k]=(m[k][i]+m[i][k])/s;q[4]=(m[k][j]-m[j][k])/s
+    return unit(q)
+end
+-- A rigid held branch follows the actual thumb and curled fingers, rather
+-- than the source character's root-space arm spacing or skeleton axes.
+function M.grip(st,call,hash)
+    local side=st.def.grip.side
+    assert(side=="l"or side=="r","Invalid grip hand")
+    local got,model=call("ENTITY::GET_ENTITY_MODEL","h->u64",st.ped)
+    if not got then return nil end
+    if model~=st.grip_model then st.grip_model=model;st.grip_bones=nil end
+    if not st.grip_bones then
+        local prefix="SKEL_"..string.upper(side).."_"
+        local bones={};local seen={}
+        for _,name in ipairs({"Hand","Finger11","Finger41","Finger22","Finger32","Finger02"})do
+            local ok,index=call("PED::GET_PED_BONE_INDEX","h,u32->i32",st.ped,hash(prefix..name))
+            if not ok or type(index)~="number"or index<=0 or seen[index] then return nil end
+            bones[name]=index;seen[index]=true
+        end
+        st.grip_bones=bones
+    end
+    local points={}
+    for name,index in pairs(st.grip_bones)do
+        local ok,x,y,z=call("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE","h,i32->v3",st.ped,index)
+        if not ok or not finite(x)or not finite(y)or not finite(z)then return nil end
+        local good,a,b,c=call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",st.ped,x,y,z)
+        if not good or not finite(a)or not finite(b)or not finite(c)then return nil end
+        points[name]={a,b,c}
+    end
+    local z=direction(subtract(points.Finger11,points.Finger41));if not z then return nil end
+    local forward={};local center={}
+    for i=1,3 do
+        forward[i]=(points.Finger11[i]+points.Finger41[i])*.5-points.Hand[i]
+        center[i]=points.Finger02[i]*.5+(points.Finger22[i]+points.Finger32[i])*.25
+    end
+    local y=direction(cross(z,forward));if not y then return nil end
+    local x=direction(cross(y,z));if not x then return nil end
+    local grip=st.def.grip
+    local twist=grip.twist_degrees or 0;local offset=grip.shaft_offset or 0
+    assert(finite(twist)and math.abs(twist)<=180 and finite(offset)and math.abs(offset)<=.25,"Invalid grip adjustment")
+    for i=1,3 do center[i]+=z[i]*offset end
+    local half=math.rad(twist)*.5
+    return center,unit(multiply(basis_quaternion(x,y,z),{0,0,math.sin(half),math.cos(half)}))
+end
+-- Rebase source-authored motion onto the matching live finger frame. Distances
+-- stay in model metres: scaling the grip-to-rim vector would change hoop fit.
+function M.contact(st,call,hash,elapsed)
+    local origin,basis=M.grip(st,call,hash)
+    if not origin then return nil end
+    local position,rotation=M.sample(st.motion,st.reference,elapsed)
+    local offset=rotate(basis,position)
+    return {origin[1]+offset[1],origin[2]+offset[2],origin[3]+offset[3]},unit(multiply(basis,rotation))
 end
 function M.euler_zxy(q)
     local x,y,z,w=unpack(unit(q))

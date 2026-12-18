@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -158,6 +159,9 @@ struct Clip {
     Q body;                  // the clip's T-pose body frame (right, forward, up) in S space
     std::vector<Entry> entries;
     std::vector<float> data; // per frame: 3 offset floats + 4 per entry
+    // Optional source prop-contact reference: seat height and pelvis-to-seat height.
+    // Kept separate from the original animation bytes; absent for ordinary dances.
+    std::vector<V3> prop_contact;
     float loop_blend = 0.0f; // tail frames over which shortest-path slerp closes the loop seam
     V3 loop_start_off{};     // off[loop_start]
     std::vector<Q> loop_start_q; // normalized q[loop_start] per entry
@@ -212,6 +216,27 @@ struct Clip {
         if (!ok) {
             err = "not a VI Emotes pose file (version 2 or 3)";
             return false;
+        }
+        prop_contact.clear();
+        FILE* contact_file = nullptr;
+        const std::wstring contact_path = std::wstring(path) + L".contact";
+        if (_wfopen_s(&contact_file, contact_path.c_str(), L"rb") == 0 && contact_file) {
+            char cmagic[4]{};uint32_t cv = 0, cf = 0;float cr = 0;
+            bool valid = std::fread(cmagic,1,4,contact_file)==4 && std::memcmp(cmagic,"VICP",4)==0 &&
+                std::fread(&cv,4,1,contact_file)==1 && cv==1 && std::fread(&cr,4,1,contact_file)==1 && cr==fps &&
+                std::fread(&cf,4,1,contact_file)==1 && cf==frames;
+            if (valid) {
+                prop_contact.resize(frames);
+                for (auto& value : prop_contact) {
+                    float pair[2]{};
+                    if (std::fread(pair,4,2,contact_file)!=2 || !std::isfinite(pair[0]) || !std::isfinite(pair[1]) ||
+                        std::fabs(pair[0])>4 || std::fabs(pair[1])>3) {valid=false;break;}
+                    value={pair[0],pair[1],0};
+                }
+                if (std::fgetc(contact_file)!=EOF)valid=false;
+            }
+            std::fclose(contact_file);
+            if (!valid) {prop_contact.clear();err="invalid source prop contact reference";return false;}
         }
         // Precompute C1-smooth shortest-path loop-seam closure toward loop_start so non-cyclic
         // source loops wrap cleanly without 1-frame snaps or shoulder/arm wind-up overshoot.
@@ -296,6 +321,24 @@ struct Clip {
             f1 = f0 + 1;
         else
             f1 = loop ? loop_start : f0;
+    }
+
+    V3 sample_prop_contact(float t) const
+    {
+        if (prop_contact.size()!=frames || frames==0)return {};
+        float fpos=std::fmax(0.0f,t*fps), n=static_cast<float>(frames), ls=static_cast<float>(loop_start);
+        if (loop && fpos>=n)fpos=ls+std::fmod(fpos-ls,n-ls);
+        else if (!loop)fpos=std::fmin(fpos,n-1);
+        float bw=0;
+        if (loop && loop_blend>0 && fpos>=ls && fpos>n-loop_blend) {
+            const float u=std::fmax(0.0f,std::fmin(1.0f,(fpos-(n-loop_blend))/loop_blend));
+            bw=u*u*(3-2*u);fpos=std::fmin(fpos,n-1);
+        }
+        const uint32_t a=std::min(frames-1,static_cast<uint32_t>(fpos));
+        const uint32_t b=a+1<frames?a+1:(loop && bw==0?loop_start:a);
+        V3 value=prop_contact[a]+(prop_contact[b]-prop_contact[a])*(fpos-std::floor(fpos));
+        if (bw>0)value=value+(prop_contact[loop_start]-value)*bw;
+        return value;
     }
 
     // offset and rotations at time t (seconds), interpolated with seamless cyclic loop closure
@@ -384,6 +427,11 @@ struct Retarget {
     int arm_write_idx[2][3]{{-1, -1, -1}, {-1, -1, -1}}; // indices into `write` for L/R UpperArm, Forearm, Hand
     float arm_fa_rest_twist[2]{0.0f, 0.0f};           // L/R Forearm bind rest twist around +X (radians)
     bool arm_hinge_ok[2]{false, false};               // true when anatomical 1-DOF elbow hinge projection applies
+    // v1.2.1: the v1.2 runtime arm corrections are opt-in (vi-emotes-pose.ini [arms]). Left off they
+    // restore v1.1.1's arm retargeting: forearm twist / upper-arm roll and clavicle shrugs come from the
+    // clip exactly as authored (the clips are already hinge-cleaned offline by the converters).
+    bool use_elbow_hinge = false;    // force 1-DOF elbow hinge + GTA VI bind forearm twist (v1.2)
+    bool use_clavicle_clamp = false; // soft-cap clavicles at ~32 deg from GTA VI bind (v1.2)
     std::vector<int> leg_chain;    // ancestors + leg_bones in parents-first order
     std::vector<int> body_chain;   // ancestors + write + leg_chain in parents-first order
     float leg_length = 0.0f;
@@ -977,7 +1025,8 @@ struct Retarget {
     // Optional writable + fallback_lrot keep children upright when an LOD parent has no track.
     void evaluate(const Clip& clip, const Skeleton& s, float t, std::vector<Q>& out_rot, std::vector<V3>& out_pos,
                   const Q* live_root_rot = nullptr, const uint8_t* writable = nullptr,
-                  const Q* fallback_lrot = nullptr)
+                  const Q* fallback_lrot = nullptr,
+                  float prop_ground = std::numeric_limits<float>::quiet_NaN())
     {
         V3 off;
         clip.sample(t, off, deltas);
@@ -1021,7 +1070,7 @@ struct Retarget {
         // Strips any off-plane elbow bend or forearm axial twist out of SKEL_L/R_Forearm
         // (matching RAGE's native forearm hinge so elbows and forearms never candy-wrapper
         // or bend sideways), while preserving exact 3D elbow/wrist positions and Hand orientation.
-        if (clip.version >= 3) {
+        if (clip.version >= 3 && (use_elbow_hinge || use_clavicle_clamp)) {
             auto axis_angle = [](V3 ax, float rad) -> Q {
                 const float h = 0.5f * rad;
                 const float sh = std::sin(h);
@@ -1069,7 +1118,7 @@ struct Retarget {
                 // Soft-clamp exaggerated cartoon clavicle shrugs (> 15 deg from GTA VI bind_rot,
                 // smoothly capped ~32 deg) while keeping world[UpperArm] unchanged so arms stay exact
                 // and shoulders never rip out of the socket on GTA VI's realistic human rig.
-                if (has_real_fa_bind) {
+                if (use_clavicle_clamp && has_real_fa_bind) {
                     const int wi_c = arm_clav_write_idx[side];
                     const int bc_b = arm_clav[side];
                     if (wi_c >= 0 && bc_b >= 0 && (!writable || writable[wi_c])) {
@@ -1101,7 +1150,7 @@ struct Retarget {
                         }
                     }
                 }
-                if (fix_w <= 1e-4f)
+                if (!use_elbow_hinge || fix_w <= 1e-4f)
                     continue;
                 const V3 u = norm(rotate(w_ua, V3{1, 0, 0}));
                 const V3 f = norm(rotate(w_fa, V3{1, 0, 0}));
@@ -1178,6 +1227,26 @@ struct Retarget {
             o.x = std::fmax(-0.25f, std::fmin(0.25f, o.x));
             o.y = std::fmax(-0.25f, std::fmin(0.25f, o.y));
             o.z = std::fmax(-0.40f, std::fmin(0.15f, o.z));
+        }
+        if (std::isfinite(prop_ground) && clip.prop_contact.size()==clip.frames && pelvis>=0) {
+            int anchors=0;
+            for (int b : pos_bones)if (b==pelvis || is_ancestor(s,b,pelvis))++anchors;
+            if (anchors==1) {
+                fk_pos.resize(bones);
+                // Predict the same posed pelvis that the position channels below
+                // will produce. Correct the common body translation, retaining all
+                // authored joint rotations and the prop's unchanged ground plane.
+                for (int b : body_chain) {
+                    const int parent=s.parent[b];V3 local=idle_local_pos[b];
+                    for (size_t k=0;k<pos_bones.size();++k)if (pos_bones[k]==b)
+                        local=pos_base[k]+rotate(conj(parent_world(parent)),o);
+                    fk_pos[b]=parent>=0?fk_pos[parent]+rotate(parent_world(parent),local):local;
+                }
+                const V3 source=clip.sample_prop_contact(t);
+                const float desired=prop_ground+source.x+source.y*scale;
+                const float correction=desired-dot(fk_pos[pelvis],up_axis);
+                if (std::isfinite(correction) && std::fabs(correction)<=0.5f)o=o+up_axis*correction;
+            }
         }
         out_pos.resize(pos_bones.size());
         for (size_t k = 0; k < pos_bones.size(); ++k) {

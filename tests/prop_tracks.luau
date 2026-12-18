@@ -42,4 +42,40 @@ test("malformed tracks and mismatched clip clocks are rejected",function()
     assert(not pcall(M.sample,track,{fps=30,frames=4,loop_start=0},0))
     assert(not pcall(M.attach,{0,0,0},identity,identity,0/0))
 end)
+
+test("all original traversal prop clocks keep the same pose through moving aliases",function()
+    for _,pair in ipairs({{328,71},{255,30},{247,15},{308,22},{230,16},{224,0}})do
+        local frames,intro=unpack(pair)
+        local msg={qx=0,qy=0,qz=0,qw=1,elapsed=.7,rate=1,scale=1,fps=30,frames=frames-intro,loop_start=0,loop_blend=4,loop="1"}
+        local clock=M.reference({frames=frames,fps=30},msg,true)
+        assert(clock and clock.frames==frames and clock.loop_start==intro and clock.loop)
+        close(clock.elapsed,.7+intro/30)
+        close((clock.elapsed*30-intro)%(frames-intro),21)
+        if intro>0 then assert(M.reference({frames=frames,fps=30},msg,false)==nil)end
+    end
+end)
+
+test("shared traversal clips retain their intro and malformed references are ignored",function()
+    local msg={qx=0,qy=0,qz=0,qw=1,elapsed=1.5,rate=1,scale=1,fps=30,frames=658,loop_start=329,loop_blend=4,loop="1"}
+    local clock=M.reference({frames=658,fps=30},msg,false)
+    assert(clock and clock.loop_start==329);close(clock.elapsed,1.5)
+    assert(M.reference({frames=300,fps=30},msg,true)==nil)
+    for _,field in ipairs({"elapsed","rate","scale","frames","fps","loop_start","loop_blend"})do
+        local old=msg[field];msg[field]=0/0
+        assert(M.reference({frames=658,fps=30},msg,true)==nil);msg[field]=old
+    end
+    msg.frames=657.5;assert(M.reference({frames=658,fps=30},msg,true)==nil)
+end)
+test("long native tracks decode across bounded ticks and share the cached result",function()
+    local source=luau.load(fs.readFile("scripts/lib/vi_prop_2262c5a71671.luau"),{injectGlobals=true})()
+    assert(source.frames==658)
+    assert(M.request("news-camera",source)==nil)
+    assert(M.request("news-camera",source)==nil)
+    local ticks=0
+    while not M.cached("news-camera")do M.advance();ticks+=1;assert(ticks<1000)end
+    assert(ticks>20,"Long track must be split across ticks")
+    local result=M.cached("news-camera");local expected=M.decode(source)
+    assert(buffer.tostring(result.bytes)==buffer.tostring(expected.bytes))
+    assert(M.request("news-camera",source)==result,"Guests must reuse decoded tracks")
+end)
 print(passed.." prop motion checks passed.")

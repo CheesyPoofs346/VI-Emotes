@@ -110,8 +110,10 @@ enum PassKind : int { kPassPose = 0, kPassCloth = 1, kPassExpr = 2, kPassFastPos
 constexpr float kBlendIn = 0.30f;
 constexpr float kBlendSwitch = 0.30f; // smooth switch so cloth sleeves don't snag on fast arm whips
 constexpr float kBlendOut = 0.35f;
+constexpr float kHelperFadeIn = 0.40f; // guard mode: arm helpers ease from bind back to live after a blend/switch
 constexpr int kMaxBones = 4096;
 constexpr int kSlots = 768;
+constexpr double kDormantMax = 30.0;  // s an NPC slot waits (in sync) for a skeleton before reporting `lost`
 constexpr double kFreeAfter = 5.0;    // seconds a retired Active waits before it is freed
 
 // ---- shared between the script tick (writer) and the pose threads (readers) ---------------------
@@ -137,6 +139,14 @@ struct Active {
     std::atomic<float> mt_hlp_scl{0.0f};
     // Loop-1 vs Loop-N full 817-bone diff + loop-wrap & post-blend cloth/expression solver reset
     bool blend_reset_done = false;
+    double hlp_live_t = -1.0;
+    double dormant_t = 0.0;           // wall time this NPC slot went dormant (state == nullptr: no skeleton yet)
+    std::atomic<int> seen{0};         // pose/fast-pose passes that matched this slot's skeleton
+    std::atomic<int> bail{0};         // why apply() last gave up: 1 prep, 2 frame, 3 bone count, 4 posed mask
+    int dg_seen = -1;                 // script tick: last seen `seen`
+    double dg_seen_t = 0.0;           // wall time `seen` last advanced
+    int dg_calls = -1;                // NPC diagnostics (script tick only): last seen pose-pass call count
+    double dg_prog_t = 0.0;           // wall time the pose pass last advanced for this slot         // anim time the emote reached full weight (guard-mode helper fade-in)
     int last_loop_idx = 0;
     bool snap_taken = false;
     double snap_phase = -1.0;
@@ -154,6 +164,7 @@ struct Active {
     double t_created = 0;             // wall-clock creation time (drives blend-in and timeout)
     float blend_in = kBlendIn;
     std::atomic<float> rate{1.0f};    // playback speed multiplier (walking stride sync)
+    std::atomic<float> prop_ground{std::numeric_limits<float>::quiet_NaN()};
     bool rate_driven = false;
     double anim_t = 0.0;
     double last_eval_now = 0.0;
@@ -207,6 +218,7 @@ struct Slot {
     uint32_t reset_done_gen = 0;
     void* reset_done_solvers[8]{};
     int reset_done_cnt = 0;
+    double rearm_t = 0.0;               // script tick: wall time this slot was last re-armed (stale recovery)
 };
 
 struct Plugin {
@@ -238,6 +250,18 @@ struct Plugin {
     std::vector<std::wstring> poses_dirs;
     std::wstring scripts_dir;
     double log_t = 0;
+    double dg_t = 0;                       // NPC slot diagnostics timer
+    double stale_t = 0;                    // stale NPC report timer
+    std::atomic<int> dg_lost{0}, dg_rebind{0}, dg_reject{0}, dg_dormant{0}, dg_rearm{0}, dg_rearm_bc{0};
+
+    // v1.2.1 arm tuning (<game>/plugins/vi-emotes-pose.ini, [arms]; re-read on every player `play`)
+    std::wstring ini_path;
+    std::atomic<bool> arm_elbow_hinge{false};  // v1.2 forced elbow hinge + GTA VI bind forearm twist
+    std::atomic<bool> arm_clav_clamp{false};   // v1.2 clavicle soft-clamp (~32 deg from bind)
+    std::atomic<int> arm_helper_mode{1};       // 0 = live helpers (v1.1.1), 1 = guard runaway helpers, 2 = full bind reset (v1.2)
+    std::atomic<float> arm_helper_max_deg{75.0f};
+    std::atomic<float> arm_helper_max_mm{80.0f};
+    std::string arm_cfg_logged;
 
     // Shared pausable clock (freezes both animation playback and music on game pause)
     std::mutex pause_mtx;
@@ -1498,10 +1522,65 @@ void bump_pass_counter(Active& a, PassKind pass)
         a.calls.fetch_add(1, std::memory_order_relaxed);
 }
 
+// [arms] in <game>/plugins/vi-emotes-pose.ini. Missing file/keys = v1.2.1 defaults (v1.1.1 arm look,
+// runaway-helper guard on). Re-read on every player `play`, so edits apply on the next emote.
+void load_arm_config()
+{
+    if (g.ini_path.empty())
+        return;
+    const wchar_t* f = g.ini_path.c_str();
+    auto get_f = [&](const wchar_t* key, float def, float lo, float hi) {
+        wchar_t buf[64]{};
+        GetPrivateProfileStringW(L"arms", key, L"", buf, 64, f);
+        if (!buf[0])
+            return def;
+        const float v = static_cast<float>(_wtof(buf));
+        return std::fmax(lo, std::fmin(hi, v));
+    };
+    const bool hinge = GetPrivateProfileIntW(L"arms", L"elbow_hinge", 0, f) != 0;
+    const bool clamp = GetPrivateProfileIntW(L"arms", L"clavicle_clamp", 0, f) != 0;
+    const int mode = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"arms", L"helper_reset", 1, f)), 0, 2);
+    const float mdeg = get_f(L"helper_max_deg", 75.0f, 10.0f, 180.0f);
+    const float mmm = get_f(L"helper_max_mm", 80.0f, 5.0f, 500.0f);
+    g.arm_elbow_hinge.store(hinge, std::memory_order_relaxed);
+    g.arm_clav_clamp.store(clamp, std::memory_order_relaxed);
+    g.arm_helper_mode.store(mode, std::memory_order_relaxed);
+    g.arm_helper_max_deg.store(mdeg, std::memory_order_relaxed);
+    g.arm_helper_max_mm.store(mmm, std::memory_order_relaxed);
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "elbow_hinge=%d clavicle_clamp=%d helper_reset=%d (%s) max=%.0fd/%.0fmm",
+                  hinge ? 1 : 0, clamp ? 1 : 0, mode, mode == 0 ? "live" : (mode == 1 ? "guard" : "full"), mdeg, mmm);
+    if (g.arm_cfg_logged != buf) {
+        g.arm_cfg_logged = buf;
+        plog(VISE_LOG_INFO, "vi-emotes-pose: arms: %s", buf);
+    }
+}
+
 void reset_arm_helpers(Active& a, float* frame, const uint8_t* records, int rec_n, size_t frame_bytes, float w, bool record_stats)
 {
-    if (a.arm_helpers.empty() || !is_valid_frame_ptr(frame) || !is_valid_ptr(records) || w <= 1e-4f)
+    const int mode = g.arm_helper_mode.load(std::memory_order_relaxed);
+    if (mode <= 0 || a.arm_helpers.empty() || !is_valid_frame_ptr(frame) || !is_valid_ptr(records) || w <= 1e-4f)
         return;
+    const bool guard = (mode == 1);
+    const float max_deg = g.arm_helper_max_deg.load(std::memory_order_relaxed);
+    const float max_m = g.arm_helper_max_mm.load(std::memory_order_relaxed) * 0.001f;
+    // Guard mode: while the emote is blending (start from idle, emote-to-emote switch, stop) the arm
+    // helpers still carry GTA VI's idle state (crossed arms) and lagging muscle/sleeve springs, so pin
+    // them to bind exactly like v1.2; once at full weight (solver reset fires there) ease them back to
+    // live over kHelperFadeIn so corrective deltoid/bicep/forearm-twist shapes return without a pop.
+    float fw = 0.0f;
+    if (guard) {
+        const double now = anim_now_s();
+        if (compute_weight(a, now) < 0.999f) {
+            a.hlp_live_t = -1.0;
+            fw = 1.0f;
+        } else {
+            if (a.hlp_live_t < 0.0)
+                a.hlp_live_t = now;
+            const float u = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(now - a.hlp_live_t) / kHelperFadeIn));
+            fw = 1.0f - u * u * (3.0f - 2.0f * u);
+        }
+    }
     const size_t nh = a.arm_helpers.size();
     if (a.hlp_cached_records != records || a.hlp_cached_rec_n != rec_n || a.hlp_rot_idx.size() != nh) {
         a.hlp_cached_records = records;
@@ -1545,30 +1624,48 @@ void reset_arm_helpers(Active& a, float* frame, const uint8_t* records, int rec_
         if (rch >= 0) {
             const Q bq = qnorm(a.skel.bind_rot[hb]);
             const float bind[4] = {bq.x, bq.y, bq.z, bq.w};
-            if (record_stats) {
+            if (record_stats || guard) {
                 float out[4]{};
                 if (seh_read_channel(frame, rch, frame_bytes, bind, out, 4)) {
                     const Q lq = qnorm(Q{out[0], out[1], out[2], out[3]});
                     const float deg = 2.0f * std::acos(std::fmin(1.0f, std::fabs(qdot(lq, bq)))) * 57.29578f;
                     if (deg > mt_deg)
                         mt_deg = deg;
+                    if (guard && (deg > max_deg || fw > 1e-4f)) {
+                        // Guard: keep GTA VI's corrective deltoid/bicep/forearm-twist helpers live and only
+                        // pull a runaway helper (bistable 120 deg state) back onto the max_deg cone.
+                        Q lim = (deg > max_deg && deg > 1e-3f) ? qnorm(slerp(bq, lq, max_deg / deg)) : lq;
+                        if (fw > 1e-4f)
+                            lim = qnorm(slerp(lim, bq, fw));
+                        const float ours[4] = {lim.x, lim.y, lim.z, lim.w};
+                        seh_blend_channel(frame, rch, frame_bytes, bind, ours, w, 4);
+                    }
                 }
             }
-            seh_blend_channel(frame, rch, frame_bytes, bind, bind, w, 4);
+            if (!guard)
+                seh_blend_channel(frame, rch, frame_bytes, bind, bind, w, 4);
         }
         const int pch = a.hlp_pos_idx[k];
         if (pch >= 0) {
             const V3& bp = a.skel.bind_pos[hb];
             const float bind[4] = {bp.x, bp.y, bp.z, 0.0f};
-            if (record_stats) {
+            if (record_stats || guard) {
                 float out[3]{};
                 if (seh_read_channel(frame, pch, frame_bytes, bind, out, 3)) {
-                    const float pmm = len(V3{out[0] - bp.x, out[1] - bp.y, out[2] - bp.z}) * 1000.0f;
-                    if (pmm > mt_mm)
-                        mt_mm = pmm;
+                    const V3 d{out[0] - bp.x, out[1] - bp.y, out[2] - bp.z};
+                    const float dm = len(d);
+                    if (dm * 1000.0f > mt_mm)
+                        mt_mm = dm * 1000.0f;
+                    if (guard && (dm > max_m || fw > 1e-4f)) {
+                        const float keep = ((dm > max_m && dm > 1e-6f) ? (max_m / dm) : 1.0f) * (1.0f - fw);
+                        const V3 lim = bp + d * keep;
+                        const float ours[4] = {lim.x, lim.y, lim.z, 0.0f};
+                        seh_blend_channel(frame, pch, frame_bytes, bind, ours, w, 3);
+                    }
                 }
             }
-            seh_blend_channel(frame, pch, frame_bytes, bind, bind, w, 3);
+            if (!guard)
+                seh_blend_channel(frame, pch, frame_bytes, bind, bind, w, 3);
         }
         const int sch = a.hlp_scl_idx[k];
         if (sch >= 0 && have_scl && record_stats) {
@@ -1595,23 +1692,31 @@ void apply(Active& a, float* frame, uint8_t* records, int rec_count, size_t fram
     std::unique_lock lock(a.mtx);
     if ((pass == kPassPose || pass == kPassFastPose) && a.prep.load(std::memory_order_relaxed) == 0)
         a.prep.store(prepare(a, frame, records, pass == kPassFastPose ? rec_count : 0) ? 1 : -1, std::memory_order_release);
-    if (a.prep.load(std::memory_order_relaxed) != 1)
+    if (a.prep.load(std::memory_order_relaxed) != 1) {
+        a.bail.store(1, std::memory_order_relaxed);
         return;
-    if (!is_valid_frame_ptr(frame) || !is_valid_ptr(records))
+    }
+    if (!is_valid_frame_ptr(frame) || !is_valid_ptr(records)) {
+        a.bail.store(2, std::memory_order_relaxed);
         return;
+    }
 
     const auto* st = static_cast<const uint8_t*>(a.state);
     const int n = static_cast<int>(a.skel.parent.size());
-    if (seh_bone_count(st) != n)
+    if (seh_bone_count(st) != n) {
+        a.bail.store(3, std::memory_order_relaxed);
         return;
+    }
     const int rec_n = (rec_count > 0 && rec_count < n) ? rec_count : n;
     a.posed_mask.assign(n, 0);
     if (pass == kPassFastPose) {
         for (int b = 0; b < rec_n; ++b)
             a.posed_mask[b] = 1u;
     } else if (!seh_bone_posed_mask(st, n, a.posed_mask.data())) {
+        a.bail.store(4, std::memory_order_relaxed);
         return;
     }
+    a.bail.store(0, std::memory_order_relaxed);
 
     const float raw_w = compute_weight(a, now);
     const double ts = a.t_stop.load(std::memory_order_acquire);
@@ -1693,8 +1798,11 @@ void apply(Active& a, float* frame, uint8_t* records, int rec_count, size_t fram
         }
     }
 
+    a.rt.use_elbow_hinge = g.arm_elbow_hinge.load(std::memory_order_relaxed);
+    a.rt.use_clavicle_clamp = g.arm_clav_clamp.load(std::memory_order_relaxed);
     a.rt.evaluate(*a.clip, a.skel, static_cast<float>(std::fmax(0.0, a.anim_t)), a.rot, a.pos,
-                  &live_root_rot, a.writable.data(), a.fallback_lrot.data());
+                  &live_root_rot, a.writable.data(), a.fallback_lrot.data(),
+                  a.prop_ground.load(std::memory_order_relaxed));
 
     int written = 0;
     for (int i = 0; i < count; ++i) {
@@ -1939,6 +2047,8 @@ void apply_slot(Slot& sl, int slot_idx, void* state, float* frame, uint8_t* reco
     Active* cur = sl.cur.load(std::memory_order_acquire);
     if (!cur || cur->state != state)
         return;
+    if (pass == kPassPose || pass == kPassFastPose)
+        cur->seen.fetch_add(1, std::memory_order_relaxed);
     if (pass == kPassCloth && slot_idx > 0)
         g.npc_cloth_hits.fetch_add(1, std::memory_order_relaxed);
     if ((pass == kPassPose || pass == kPassFastPose) && cur->prep.load(std::memory_order_acquire) == 0)
@@ -1963,7 +2073,7 @@ void apply_slot(Slot& sl, int slot_idx, void* state, float* frame, uint8_t* reco
     // - Always dedup repeated cloth_job passes on the same frame so concurrent cloth threads
     //   never write while another cloth solver is reading `frame`.
     // - During partial blends (w < 1.0), also dedup across expr/pose passes so slerps never
-    //   compound — EXCEPT always run reset_arm_helpers on kPassPose so idle helpers never flash
+    //   compound ??? EXCEPT always run reset_arm_helpers on kPassPose so idle helpers never flash
     //   during the 0.30s emote-to-emote switch transition!
     const bool allow_dedup = (pass == kPassCloth) || !cur_ready || (w_cur < 0.999f);
     if (allow_dedup && sl.last_frame == frame && sl.last_ch_idx >= 0 && (now - sl.last_write_time) < 0.015) {
@@ -2366,7 +2476,14 @@ void play(const std::string& clip_name, const std::string& hex, bool from_loop, 
     }
     void* ped = seh_handle_to_entity(g.handle_to_entity, handle);
     void* state = ped ? seh_ped_skeleton(g.ped_skeleton, ped) : nullptr;
-    if (!is_valid_ptr(state)) {
+    // A synced NPC whose skeleton is not streamed in yet (anim LOD / distance) gets a dormant slot:
+    // tick_slot binds it in time with everyone the moment the skeleton appears. Rejecting it made the
+    // script fall back to a GTA dance and retry every second, clearing its tasks each time (stuck still).
+    const bool dormant_ok = !is_player && sync && is_valid_ptr(ped);
+    if (!is_valid_ptr(state) && dormant_ok)
+        state = nullptr;
+    if (!is_valid_ptr(state) && !dormant_ok) {
+        g.dg_reject.fetch_add(1, std::memory_order_relaxed);
         status(std::string(R"({"cmd":"prepared","ok":"0","reason":"no_skel","ped":")") + hex + R"(","clip":")" + clip_name + R"("})");
         return;
     }
@@ -2392,6 +2509,7 @@ void play(const std::string& clip_name, const std::string& hex, bool from_loop, 
     }
     if (!sl) {
         plog(VISE_LOG_WARN, "vi-emotes-pose: %d peds are already posed", kSlots);
+        g.dg_reject.fetch_add(1, std::memory_order_relaxed);
         status(std::string(R"({"cmd":"prepared","ok":"0","reason":"full","ped":")") + hex + R"(","clip":")" + clip_name + R"("})");
         return;
     }
@@ -2403,6 +2521,7 @@ void play(const std::string& clip_name, const std::string& hex, bool from_loop, 
     std::memcpy(a->handle, handle, 16);
     a->ped = ped;
     a->state = state;
+    a->dormant_t = state ? 0.0 : now_s();
     a->skel_root_bone = seh_bone_index(g.bone_index, ped, joaat("SKEL_ROOT"));
     a->rb_arm[0] = seh_bone_index(g.bone_index, ped, joaat("RB_L_ArmRoll"));
     a->rb_arm[1] = seh_bone_index(g.bone_index, ped, joaat("RB_R_ArmRoll"));
@@ -2511,7 +2630,7 @@ void VISE_CALL on_event(void*, vise_str_view_t, vise_str_view_t payload)
     const std::string_view json(payload.data ? payload.data : "", payload.len);
     const std::string cmd = json_str(json, "cmd");
     if (cmd == "hello") {
-        status(R"({"cmd":"ready","version":"1.2.0","music":"1","prop_tracks":"1"})");
+        status(R"({"cmd":"ready","version":"1.2.2","music":"1","prop_tracks":"1"})");
         return;
     }
     if (cmd == "pause") {
@@ -2650,6 +2769,17 @@ void VISE_CALL on_event(void*, vise_str_view_t, vise_str_view_t payload)
         }
         return;
     }
+    if (cmd == "prop_ground") {
+        uint8_t handle[16];
+        const std::string text=json_str(json,"ground");char* end=nullptr;
+        const float ground=std::strtof(text.c_str(),&end);
+        if (!parse_handle(json_str(json,"ped"),handle) || text.empty() || !end || *end ||
+            !std::isfinite(ground) || ground < -3.0f || ground > 0.0f)return;
+        Slot* slot=slot_of(handle);Active* active=slot?slot->cur.load(std::memory_order_acquire):nullptr;
+        if (active && active->clip && active->clip_name==json_str(json,"clip") && !active->clip->prop_contact.empty())
+            active->prop_ground.store(ground,std::memory_order_relaxed);
+        return;
+    }
     if (cmd == "prop_reference") {
         const std::string hex = json_str(json, "ped");
         const std::string tag_text = json_str(json, "tag");
@@ -2680,10 +2810,11 @@ void VISE_CALL on_event(void*, vise_str_view_t, vise_str_view_t payload)
                 "{\"cmd\":\"prop_reference\",\"ped\":\"%s\",\"clip\":\"%s\",\"tag\":\"%u\","
                 "\"qx\":\"%.9g\",\"qy\":\"%.9g\",\"qz\":\"%.9g\",\"qw\":\"%.9g\","
                 "\"elapsed\":\"%.9g\",\"rate\":\"%.9g\",\"scale\":\"%.9g\","
-                "\"fps\":\"%.9g\",\"frames\":\"%u\",\"loop_start\":\"%u\",\"loop_blend\":\"%.9g\",\"loop\":\"%d\"}",
+                "\"fps\":\"%.9g\",\"frames\":\"%u\",\"loop_start\":\"%u\",\"loop_blend\":\"%.9g\",\"loop\":\"%d\",\"prop_contact\":\"%d\"}",
                 hex.c_str(), a->clip_name.c_str(), static_cast<uint32_t>(tag_value), q.x, q.y, q.z, q.w,
                 a->anim_t, a->rate.load(std::memory_order_relaxed), a->rt.scale,
-                a->clip->fps, a->clip->frames, a->clip->loop_start, a->clip->loop_blend, a->clip->loop ? 1 : 0);
+                a->clip->fps, a->clip->frames, a->clip->loop_start, a->clip->loop_blend, a->clip->loop ? 1 : 0,
+                a->clip->prop_contact.empty()?0:1);
             lock.unlock();
             status(response);
             return;
@@ -2695,6 +2826,8 @@ void VISE_CALL on_event(void*, vise_str_view_t, vise_str_view_t payload)
         const bool is_sync = json_str(json, "sync") == "1";
         const bool is_player = (json_str(json, "player") == "1") || !is_sync;
         uint8_t handle[16];
+        if (is_player)
+            load_arm_config();
         if (is_player && parse_handle(hex, handle)) {
             g.luau_paused.store(false, std::memory_order_release);
             poll_engine_pause();
@@ -2741,11 +2874,47 @@ void tick_slot(Slot& sl, int index, bool& logged)
     // dropping the NPC into a frozen stand-still state.
     void* ped = seh_handle_to_entity(g.handle_to_entity, a->handle);
     void* st = ped ? seh_ped_skeleton(g.ped_skeleton, ped) : nullptr;
+    if (!is_valid_ptr(st))
+        st = nullptr;
+    // NEVER keep posing a.state when the handle no longer resolves: a despawned ped's skeleton is freed
+    // and its memory reused, and writing poses into it corrupts the heap (1.0.21 crash, no log line).
+    // An unresolved handle goes dormant below (state == nullptr never matches a job).
+    const bool dormant = a->state == nullptr;
     const int live_bones = is_valid_ptr(st) ? seh_bone_count(static_cast<const uint8_t*>(st)) : -1;
     const bool layout_changed = a->prep.load(std::memory_order_acquire) == 1 && live_bones > 0 &&
                                 live_bones != static_cast<int>(a->skel.parent.size());
     if (st != a->state || layout_changed) {
         const bool stopping = a->t_stop.load(std::memory_order_acquire) > 0;
+        // Skeleton gone (anim LOD drop / streamed out), or the handle briefly not resolving to a ped
+        // while the player moves (LOD swap): keep the slot, dormant and in sync, instead of `lost`
+        // (which dropped NPCs to a GTA dance and re-recruited them a second later). A ped that is
+        // really gone is released by the script (it checks DOES_ENTITY_EXIST every pass); past
+        // kDormantMax the slot reports `lost` anyway.
+        if (!stopping && index > 0 && !st && a->clip_ref &&
+            (!dormant || wnow - a->dormant_t < kDormantMax)) {
+            if (!dormant) {
+                auto* nb = new Active();
+                nb->clip_ref = a->clip_ref;
+                nb->clip = a->clip;
+                nb->clip_name = a->clip_name;
+                std::memcpy(nb->handle, a->handle, 16);
+                nb->ped = is_valid_ptr(ped) ? ped : nullptr;
+                nb->state = nullptr;
+                nb->dormant_t = wnow;
+                nb->t_start = a->t_start;
+                nb->t_created = anow;
+                nb->blend_in = 0.08f;
+                {
+                    std::unique_lock lock(sl.frame_mtx);
+                    sl.last_frame = nullptr;
+                    sl.last_ch_idx = -1;
+                }
+                retire(sl.prev.exchange(nullptr, std::memory_order_acq_rel));
+                retire(sl.cur.exchange(nb, std::memory_order_acq_rel));
+                g.dg_dormant.fetch_add(1, std::memory_order_relaxed);
+            }
+            return;
+        }
         if (!stopping && is_valid_ptr(ped) && is_valid_ptr(st) && live_bones > 0 && live_bones <= kMaxBones && a->clip_ref) {
             auto* nb = new Active();
             nb->clip_ref = a->clip_ref;
@@ -2776,6 +2945,8 @@ void tick_slot(Slot& sl, int index, bool& logged)
             }
             retire(sl.prev.exchange(nullptr, std::memory_order_acq_rel));
             retire(sl.cur.exchange(nb, std::memory_order_acq_rel));
+            if (index > 0)
+                g.dg_rebind.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         const std::string lost_hex = hex_of(a->handle);
@@ -2784,13 +2955,93 @@ void tick_slot(Slot& sl, int index, bool& logged)
             plog(VISE_LOG_INFO, "vi-emotes-pose: the ped's skeleton changed, stopping");
         retire_slot(sl);
         if (!stopping && index > 0) {
+            g.dg_lost.fetch_add(1, std::memory_order_relaxed);
+            status(std::string(R"({"cmd":"lost","ped":")") + lost_hex + R"(","clip":")" + lost_clip + R"("})");
+        }
+        return;
+    }
+    if (dormant) {
+        // still waiting for a skeleton: past kDormantMax let the script fall back to a GTA dance
+        if (index > 0 && a->t_stop.load(std::memory_order_acquire) == 0 && wnow - a->dormant_t >= kDormantMax) {
+            const std::string lost_hex = hex_of(a->handle);
+            const std::string lost_clip = a->clip_name;
+            retire_slot(sl);
+            g.dg_lost.fetch_add(1, std::memory_order_relaxed);
             status(std::string(R"({"cmd":"lost","ped":")") + lost_hex + R"(","clip":")" + lost_clip + R"("})");
         }
         return;
     }
     const int prep_val = a->prep.load(std::memory_order_acquire);
     const double age = anow - a->t_created;
-    if (!a->reported.load() && (a->calls.load() > 0 || a->cloth_calls.load() > 0 || a->expr_calls.load() > 0 || age > 1.5)) {
+    {
+        const int c = a->calls.load(std::memory_order_relaxed);
+        if (c != a->dg_calls) {
+            a->dg_calls = c;
+            a->dg_prog_t = wnow;
+        }
+        const int sn = a->seen.load(std::memory_order_relaxed);
+        if (sn != a->dg_seen) {
+            a->dg_seen = sn;
+            a->dg_seen_t = wnow;
+        }
+    }
+    // Stale recovery: an NPC slot whose pose the game evaluates but that we no longer pose (e.g. the
+    // same skeleton object was re-filled with another bone count on a crowd -> near LOD switch, so
+    // every pass bails), or that has not been posed for 1.5 s: re-arm it - a fresh Active, prepared
+    // from scratch against the skeleton the ped has NOW, same t_start (stays in time with everyone).
+    if (index > 0 && a->t_stop.load(std::memory_order_acquire) == 0 && is_valid_ptr(ped) && st && a->clip_ref) {
+        bool rearm = false;
+        bool by_bc = false;
+        if (prep_val == 1) {
+            std::unique_lock lk(a->mtx, std::try_to_lock);
+            if (lk.owns_lock()) {
+                const int bc = seh_bone_count(static_cast<const uint8_t*>(st));
+                if (bc > 0 && bc != static_cast<int>(a->skel.parent.size()))
+                    rearm = by_bc = true;
+            }
+        }
+        const bool stale = (a->calls.load(std::memory_order_relaxed) > 0) ? (wnow - a->dg_prog_t > 1.5) : (age > 3.0);
+        if (stale && prep_val >= 0)
+            rearm = true;
+        if (rearm && (by_bc || wnow - sl.rearm_t > 3.0)) {
+            sl.rearm_t = wnow;
+            auto* nb = new Active();
+            nb->clip_ref = a->clip_ref;
+            nb->clip = a->clip;
+            nb->clip_name = a->clip_name;
+            std::memcpy(nb->handle, a->handle, 16);
+            nb->ped = ped;
+            nb->state = st;
+            nb->skel_root_bone = seh_bone_index(g.bone_index, ped, joaat("SKEL_ROOT"));
+            nb->rb_arm[0] = seh_bone_index(g.bone_index, ped, joaat("RB_L_ArmRoll"));
+            nb->rb_arm[1] = seh_bone_index(g.bone_index, ped, joaat("RB_R_ArmRoll"));
+            nb->rb_fore[0] = seh_bone_index(g.bone_index, ped, joaat("RB_L_ForeArmRoll"));
+            nb->rb_fore[1] = seh_bone_index(g.bone_index, ped, joaat("RB_R_ForeArmRoll"));
+            nb->entry_bone.resize(nb->clip->entries.size());
+            for (size_t e = 0; e < nb->clip->entries.size(); ++e) {
+                int b = seh_bone_index(g.bone_index, ped, nb->clip->entries[e].tag);
+                if (b < 0 && nb->clip->entries[e].alt_tag)
+                    b = seh_bone_index(g.bone_index, ped, nb->clip->entries[e].alt_tag);
+                nb->entry_bone[e] = b;
+            }
+            nb->t_start = a->t_start;
+            nb->t_created = anow;
+            nb->blend_in = 0.08f;
+            nb->dg_prog_t = wnow; // give the new one its own 1.5 s before it can count as stale
+            {
+                std::unique_lock lock(sl.frame_mtx);
+                sl.last_frame = nullptr;
+                sl.last_ch_idx = -1;
+            }
+            retire(sl.prev.exchange(nullptr, std::memory_order_acq_rel));
+            retire(sl.cur.exchange(nb, std::memory_order_acq_rel));
+            g.dg_rearm.fetch_add(1, std::memory_order_relaxed);
+            if (by_bc)
+                g.dg_rearm_bc.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    if (!a->reported.load() && (a->calls.load() > 0 || a->cloth_calls.load() > 0 || a->expr_calls.load() > 0 || (index == 0 && age > 1.5))) {
         std::unique_lock lock(a->mtx, std::try_to_lock);
         const bool has_tracks = a->pose_applied.load(std::memory_order_acquire);
         if (lock.owns_lock() && (a->prep.load(std::memory_order_relaxed) < 0 ||
@@ -2874,6 +3125,81 @@ void VISE_CALL on_tick(void*, double dt)
     g.slot_hi.store(new_hi, std::memory_order_release);
     if (logged)
         g.log_t = 0;
+    g.stale_t += dt;
+    if (g.stale_t >= 1.0) {
+        g.stale_t = 0;
+        // NPC slots the game stopped evaluating (no pose / fast-pose pass for 1 s): the ped freezes on its
+        // last frame. Hand them to the script, which forces an AI + animation update on them.
+        const double wnow = now_s();
+        const double anow = anim_now_s();
+        std::string list;
+        int cnt = 0;
+        for (int i = 1; i < kSlots && cnt < 96; ++i) {
+            Active* a = g.slots[i].cur.load(std::memory_order_acquire);
+            if (!a || !a->state || a->t_stop.load(std::memory_order_relaxed) > 0)
+                continue;
+            const bool stale = a->calls.load(std::memory_order_relaxed) > 0 ? (wnow - a->dg_prog_t > 1.0) : (anow - a->t_created > 2.0);
+            if (!stale)
+                continue;
+            if (!list.empty())
+                list += ' ';
+            list += hex_of(a->handle);
+            ++cnt;
+            if (cnt % 48 == 0) {
+                status(std::string(R"({"cmd":"stale","list":")") + list + R"("})");
+                list.clear();
+            }
+        }
+        if (!list.empty())
+            status(std::string(R"({"cmd":"stale","list":")") + list + R"("})");
+    }
+    g.dg_t += dt;
+    if (g.dg_t >= 5.0) {
+        g.dg_t = 0;
+        // Party Mode diagnostics: how many NPC slots the pose pass is really driving. "stale" = posed
+        // before but no pose pass for 3 s (off-screen / culled / anim LOD frozen), "armed" = never
+        // reached by the pose pass yet, "failed" = rig could not be prepared.
+        const double wnow = now_s();
+        int n = 0, live = 0, stale = 0, armed = 0, failed = 0, stopping = 0, dorm = 0;
+        int st_unseen = 0, st_bail[5] = {0, 0, 0, 0, 0};
+        for (int i = 1; i < kSlots; ++i) {
+            Active* a = g.slots[i].cur.load(std::memory_order_acquire);
+            if (!a)
+                continue;
+            ++n;
+            if (a->t_stop.load(std::memory_order_relaxed) > 0)
+                ++stopping;
+            else if (!a->state)
+                ++dorm;
+            else if (a->prep.load(std::memory_order_relaxed) < 0)
+                ++failed;
+            else if (a->calls.load(std::memory_order_relaxed) == 0)
+                ++armed;
+            else if (wnow - a->dg_prog_t < 3.0)
+                ++live;
+            else {
+                ++stale;
+                if (wnow - a->dg_seen_t > 1.0)
+                    ++st_unseen; // the game itself stopped evaluating this skeleton
+                else
+                    ++st_bail[std::clamp(a->bail.load(std::memory_order_relaxed), 0, 4)];
+            }
+        }
+        const int lost = g.dg_lost.exchange(0, std::memory_order_relaxed);
+        const int reb = g.dg_rebind.exchange(0, std::memory_order_relaxed);
+        const int rej = g.dg_reject.exchange(0, std::memory_order_relaxed);
+        const int wentd = g.dg_dormant.exchange(0, std::memory_order_relaxed);
+        const int rearm = g.dg_rearm.exchange(0, std::memory_order_relaxed);
+        const int rearm_bc = g.dg_rearm_bc.exchange(0, std::memory_order_relaxed);
+        if (stale > 0)
+            plog(VISE_LOG_INFO, "vi-emotes-pose: stale %d = not evaluated by the game %d + evaluated but skipped %d (prep %d, frame %d, bone count %d, mask %d, other %d); last 5 s: re-armed %d (%d by bone count)",
+                 stale, st_unseen, stale - st_unseen, st_bail[1], st_bail[2], st_bail[3], st_bail[4], st_bail[0], rearm, rearm_bc);
+        else if (rearm > 0)
+            plog(VISE_LOG_INFO, "vi-emotes-pose: last 5 s: re-armed %d (%d by bone count)", rearm, rearm_bc);
+        if (n > 0 || lost > 0 || rej > 0)
+            plog(VISE_LOG_INFO, "vi-emotes-pose: npc slots %d (live %d, stale %d, armed %d, dormant %d, failed %d, stopping %d); last 5 s: lost %d, went dormant %d, rebinds %d, rejected %d",
+                 n, live, stale, armed, dorm, failed, stopping, lost, wentd, reb, rej);
+    }
     free_retired();
 }
 
@@ -2895,7 +3221,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return st;
     if (g.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto st = vise::fill_info(info, "vi-emotes-pose", "1.2.0", "VI Emotes"); st != VISE_OK)
+    if (const auto st = vise::fill_info(info, "vi-emotes-pose", "1.2.2", "VI Emotes"); st != VISE_OK)
         return st;
     g.host = api;
     g.self_pid = GetCurrentProcessId();
@@ -2946,6 +3272,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         dir = dir.substr(0, dir.find_last_of(L"\\/"));
     g.scripts_dir = dir + L"\\scripts\\";
     g.poses_dirs = {dir + L"\\scripts\\vi_emotes\\poses\\", dir + L"\\scripts\\vi_emotes\\fortnite\\poses\\"};
+    g.ini_path = dir + L"\\plugins\\vi-emotes-pose.ini";
+    load_arm_config();
     const bool audio_ok = g_music.available();
 
     const auto st = api.register_hook(kEvalPoseRva, &on_eval_pose, &g.original, &g.hook, kEvalPoseStart);

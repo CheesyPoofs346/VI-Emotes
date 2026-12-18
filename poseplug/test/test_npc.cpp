@@ -4,11 +4,12 @@
 static std::array<uint8_t, 0x200> fake_state{};
 static std::array<uint8_t, 0x80> fake_group{};
 static int fake_ped = 1;
+static bool fake_present = true;
 static std::string last_status;
 static vise_status_t VISE_CALL fake_emit(void*,vise_str_view_t,vise_str_view_t payload,uint32_t) {
     last_status.assign(payload.data,payload.len);return VISE_OK;
 }
-static void* fake_entity(const void*) { return &fake_ped; }
+static void* fake_entity(const void*) { return fake_present?&fake_ped:nullptr; }
 static void* fake_skeleton(void*) { return fake_state.data(); }
 static int fake_bone(void*, uint32_t) { return 0; }
 static Active* active(int cached_bones, int prepared) {
@@ -32,11 +33,18 @@ int main() {
     const bool rebound=slot.cur.load()!=old && slot.cur.load()->t_start==start;
     std::printf("in-place LOD bone-count change rebinds without losing phase: %s\n",rebound?"PASS":"FAIL");
     failed+=!rebound; retire_slot(slot);
-    Active* pending=active(0,0); slot.cur.store(pending);
+    Active* pending=active(0,0);pending->t_created=anim_now_s()-4;slot.cur.store(pending);last_status.clear();
+    const double pending_start=pending->t_start;
     tick_slot(slot,1,logged);
-    const bool reported=pending->reported.load();
-    std::printf("NPC without a pose pass reports failure for fallback: %s\n",reported?"PASS":"FAIL");
-    failed+=!reported; retire_slot(slot);
+    const bool rearmed=slot.cur.load()!=pending && slot.cur.load()->t_start==pending_start && last_status.empty();
+    std::printf("NPC without a pose pass re-arms in phase without claiming playback: %s\n",rearmed?"PASS":"FAIL");
+    failed+=!rearmed; retire_slot(slot);
+    Active* disappearing=active(8,1);const double disappearing_start=disappearing->t_start;
+    slot.cur.store(disappearing);fake_present=false;tick_slot(slot,1,logged);fake_present=true;
+    const bool dormant=slot.cur.load()!=disappearing && slot.cur.load()->state==nullptr &&
+        slot.cur.load()->t_start==disappearing_start;
+    std::printf("an unresolved NPC handle stops using the old skeleton and stays in sync: %s\n",dormant?"PASS":"FAIL");
+    failed+=!dormant;retire_slot(slot);
     Active* applied=active(8,1);applied->reported=false;applied->calls=1;
     applied->pose_applied=true;applied->written=0;slot.cur.store(applied);last_status.clear();
     tick_slot(slot,1,logged);

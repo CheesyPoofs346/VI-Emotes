@@ -43,7 +43,6 @@ local MUSIC_DIR = "vi_emotes/music/"
 local SETTINGS_VERSION = 10
 local MUSIC_GAIN = 0.55       -- overall music level (the menu volume multiplies this)
 local WALK_SPEED = 1.4        -- metres a second of GTA's walk (move rate 1)
-local DEFAULT_DANCE = 0xAF92DD46 -- stand_dance_techno_high: stand-in when there is no body animation
 local RESCAN_INTERVAL = 1.0   -- seconds between full-area NPC rescans while sync is active
 
 -- ---------------------------------------------------------------------------
@@ -61,6 +60,7 @@ local DEFAULTS = {
     sync_radius = 500,       -- metres (full streaming radius)
     sync_max = 500,          -- people at most (full rendered crowd)
     cancel_on_move = true,
+    lock_rotation = true,    -- the character keeps facing where the emote started when you turn the camera
     music = true,            -- play the emote's music
     music_volume = 1.0,      -- 0.25 .. 2
     ui_sounds = true,        -- wheel tick / open / play sounds
@@ -72,6 +72,8 @@ local DEFAULTS = {
 }
 
 local settings = {}
+-- v1.2.1 additions live in one table: the main chunk is at Luau's 200-local limit
+local vx: any = {}
 for k, v in pairs(DEFAULTS) do
     settings[k] = v
 end
@@ -158,33 +160,6 @@ local function slug(text: string): string
     return s
 end
 
--- GTA dances: the stand-in for an RDR2 emote with the same name on the Fortnite page,
--- or one of the dances by turns
-local fallback_by_name = {}
-local fallback_dances = {}
-local function collect_dances(list)
-    for _, cat in ipairs(list) do
-        for _, e in ipairs(cat.emotes or {}) do
-            local h = hash_of(e.hash or e.scenario)
-            if h then
-                local key = slug(tostring(e.label or ""))
-                if fallback_by_name[key] == nil then
-                    fallback_by_name[key] = h
-                end
-                if cat.party == true and #fallback_dances < 24 then
-                    table.insert(fallback_dances, h)
-                end
-            end
-        end
-    end
-end
-if has_fn and type(FN_LIST) == "table" then
-    collect_dances(FN_LIST)
-end
-if has_list and type(OLD_LIST) == "table" then
-    collect_dances(OLD_LIST)
-end
-
 local rdr_emotes = {}
 for i, e in ipairs(RDR) do
     local label = tostring(e.label or e.id)
@@ -207,8 +182,7 @@ for i, e in ipairs(RDR) do
         icon = RDR_DIR .. id .. "/icon.png",
         is_new = e.is_new == true,
         is_experimental = e.is_experimental == true,
-        hash = fallback_by_name[slug(label)]
-            or (if #fallback_dances > 0 then fallback_dances[(i - 1) % #fallback_dances + 1] else DEFAULT_DANCE),
+        -- Imported source clips never substitute an unrelated native scenario.
     })
 end
 
@@ -297,6 +271,7 @@ local walking = false       -- walking emote: the walking version plays
 type GuestState = {
     posed: boolean,
     clip: string?,
+    move_clip: string?,
     retry_pose: boolean?,
     retry_at: number?,
     frozen: boolean?,
@@ -309,6 +284,10 @@ local guest_list = {}       -- same handles, in order
 local injured_until: { [string]: number } = {} -- cooldown for hit/run-over NPCs so they ragdoll/die naturally
 local sync_emote = nil      -- what the guests dance
 local sync_on = false       -- NPC sync (Y): guests keep dancing after you stop
+vx.guest_diag_t = 0      -- Party Mode diagnostics: guest summary every 5 s
+vx.fallback_counts = {}
+vx.stale_pending = {}  -- guests the plugin says the game stopped animating
+vx.stale_stats = { forced = 0, on_screen = 0, near = 0, mid = 0, far = 0 }
 
 local function toast(text: string)
     ui.toast = text
@@ -459,6 +438,48 @@ local function set_ik_enabled(h: string, on: boolean)
     call("PED::SET_PED_CAN_USE_AUTO_CONVERSATION_LOOKAT", "h,b->", h, on)
     if not on then
         call("TASK::TASK_CLEAR_LOOK_AT", "h->", h)
+    end
+end
+
+-- Re-asserted EVERY frame while a posed emote plays: GTA VI stores "no ambient / base idle /
+-- gesture anims" as per-frame ped reset bits (component +0xE58, bits 16 and 35), so setting them only
+-- every 0.15 s left ~8 of 9 frames open and the standing idle stances (crossed arms, hands on hips...)
+-- still kicked in under the emote and twisted the arm helpers on the next switch.
+function vx.hold_idle_block(h: string)
+    call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS", "h,b->", h, false)
+    call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS", "h,b->", h, false)
+    call("PED::SET_PED_CAN_PLAY_GESTURE_ANIMS", "h,b->", h, false)
+end
+
+-- The standing idle stances are not "ambient anims": GTA VI drives them from two persistent ped
+-- config flags (ePedScriptConfigFlags, names read from the game's own enum table):
+-- 739 PCF_BlockFidgets and 903 PCF_IgnorePlayWaitStancesInPlace. Held on while a posed emote
+-- plays, and put back to what they were when it ends.
+vx.IDLE_CFG = { 739, 903 }
+vx.idle_cfg_ped = nil
+vx.idle_cfg_prev = {}
+
+function vx.idle_cfg_restore()
+    local h = vx.idle_cfg_ped
+    vx.idle_cfg_ped = nil
+    if h and exists(h) then
+        for _, id in ipairs(vx.IDLE_CFG) do
+            call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", h, id, vx.idle_cfg_prev[id] == true)
+        end
+    end
+end
+
+function vx.idle_cfg_hold(h: string)
+    if vx.idle_cfg_ped ~= h then
+        vx.idle_cfg_restore()
+        vx.idle_cfg_ped = h
+        for _, id in ipairs(vx.IDLE_CFG) do
+            local ok, v = call("PED::GET_PED_CONFIG_FLAG", "h,i32->b", h, id)
+            vx.idle_cfg_prev[id] = ok and v == true
+        end
+    end
+    for _, id in ipairs(vx.IDLE_CFG) do
+        call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", h, id, true)
     end
 end
 
@@ -821,6 +842,8 @@ end
 -- ---------------------------------------------------------------------------
 
 local PropTracks = require("vi_emotes_prop_tracks")
+PropTracks.native = require("vi_emotes_prop_native")
+PropTracks.catalog = require("vi_emotes_prop_catalog")
 type PropDef = {
     models: { string },
     bone: string?,          -- nil = ped root (-1, flat on ground); or bone tag e.g. "SKEL_R_Hand"
@@ -837,6 +860,11 @@ type PropDef = {
     idle_yaw: number?,      -- waiting yaw (deg relative to ped forward) before ped lands on seat
     max_guests: number?,
     motion: string?,        -- module with the source socket's canonical-space track
+    root_space: boolean?,
+    scale: number?,
+    native_anim: any?,
+    move_clip: string?, clock_offset: number?,
+    grip: any?,
 }
 
 local PROP_DEFS: { [string]: PropDef | { PropDef } } = {
@@ -876,6 +904,12 @@ PROP_DEFS["fn_baller_3ed2cdbd"] = {
     max_guests = 6,
 }
 
+if PropTracks.catalog then
+    for id, defs in pairs(PropTracks.catalog.defs) do
+        if PROP_DEFS[id]==nil then PROP_DEFS[id]=defs end
+    end
+end
+
 type PedPropState = {
     ped: string,
     slot: number,
@@ -904,6 +938,14 @@ type PedPropState = {
     reference_at: number?,
     reference_requested: number?,
     model_checked_at: number?,
+    root_z: number?,
+    motion_key: string?,
+    grip_bones: any?,
+    grip_model: any?,
+    attach_pose: any?, attach_obj: string?, attach_checked: number?, contact_sent: number?,
+    anim_dict: number?, anim_clip: number?, anim_started: number?, anim_rate: number?,
+    anim_verified: boolean?, anim_failed: boolean?, anim_checked: number?, anim_retries: number?,
+    anim_banks: any?, anim_section: number?, anim_time: number?,
 }
 
 local prop_clock = 0.0
@@ -1036,6 +1078,7 @@ local function prop_pick_model(def: PropDef, start_i: number): (number?, string?
 end
 
 local function prop_request_spawn(ped: string, st: PedPropState): boolean
+    if st.def.native_anim and not PropTracks.native.ready(st,call,vise.joaat) then return false end
     if st.motion and not st.reference then
         prop_request_reference(st)
         st.spawn_t=prop_clock
@@ -1053,7 +1096,7 @@ local function prop_request_spawn(ped: string, st: PedPropState): boolean
     local before = {}
     local existing = prop_find_at({sx, sy, sz}, 0.45, st.model_hash :: string)
     if existing then before[existing] = true end
-    local ok, queued = call("VISE::_CREATE_OBJECT", "u64,v3,b->i32", st.model_hash :: string, sx, sy, sz, false)
+    local ok, queued = call("VISE::_CREATE_OBJECT", "u64,v3,b->i32", st.model_hash :: string, sx, sy, sz, st.def.native_anim~=nil)
     if not ok or queued == 0 then
         return false
     end
@@ -1069,25 +1112,20 @@ prop_request_reference = function(st: PedPropState)
     if not st.motion or not st.clip or prop_clock-(st.reference_requested or -10)<0.25 then return end
     st.reference_requested=prop_clock
     pcall(vise.events.emit,"vi_emotes:pose",{cmd="prop_reference",ped=hex_handle(st.ped),clip=st.clip,tag=tostring(st.motion.tag)})
+    if st.move_clip and st.move_clip~=st.clip then pcall(vise.events.emit,"vi_emotes:pose",{cmd="prop_reference",ped=hex_handle(st.ped),clip=st.move_clip,tag=tostring(st.motion.tag)}) end
 end
 
 local function prop_load_motion(name: string)
     if name=="vi_emotes_prop_baller" then return require("vi_emotes_prop_baller") end
+    if PropTracks.catalog and PropTracks.catalog.motions[name] then return PropTracks.catalog.motions[name]() end
     error("Unknown prop motion module: "..name)
 end
 
 local function prop_accept_reference(msg)
     for _,st in pairs(ped_props)do
-        if st.motion and hex_handle(st.ped)==msg.ped and st.clip==msg.clip and tostring(st.motion.tag)==msg.tag then
-            local fields={"qx","qy","qz","qw","elapsed","rate","scale","fps","frames","loop_start","loop_blend"}
-            local r={}
-            for _,name in ipairs(fields)do
-                local value=tonumber(msg[name])
-                if not value or value~=value or math.abs(value)>1e20 then return end
-                r[name]=value
-            end
-            if r.frames~=st.motion.frames or r.fps~=st.motion.fps or r.loop_start<0 or r.loop_start>=r.frames or r.scale<=0 or r.scale>=5 then return end
-            r.loop=msg.loop=="1";st.reference=r;st.reference_at=prop_motion_clock
+        if st.motion and hex_handle(st.ped)==msg.ped and (st.clip==msg.clip or st.move_clip==msg.clip) and tostring(st.motion.tag)==msg.tag then
+            local r=PropTracks.reference(st.motion,msg,st.move_clip==msg.clip and st.move_clip~=st.clip)
+            if r then st.reference=r;st.reference_at=prop_motion_clock end
         end
     end
 end
@@ -1104,14 +1142,64 @@ local function prop_attach_now(ped: string, st: PedPropState, dx: number, dy: nu
         local r=st.reference
         if not r then return end
         local elapsed=r.elapsed+math.max(0,prop_motion_clock-(st.reference_at or prop_motion_clock))*r.rate
-        local ok,p,q=pcall(PropTracks.sample,st.motion,r,elapsed)
-        if not ok then return end
-        ok,p,q=pcall(PropTracks.attach,p,q,{r.qx,r.qy,r.qz,r.qw},r.scale)
-        if not ok then return end
-        ox,oy,oz=p[1],p[2],p[3]
+        local ok,p,q
+        if d.grip and d.grip.source_motion then
+            ok,p,q=pcall(PropTracks.contact,st,call,vise.joaat,elapsed)
+        elseif d.grip then
+            ok,p,q=pcall(PropTracks.grip,st,call,vise.joaat)
+        else
+            ok,p,q=pcall(PropTracks.sample,st.motion,r,elapsed)
+        end
+        if not ok or not p or not q then return end
+        if d.grip then
+            ox,oy,oz=p[1],p[2],p[3]
+        elseif d.root_space then
+            ox,oy,oz=p[1],p[2],p[3]+(st.root_z or -1.0)
+        else
+            ok,p,q=pcall(PropTracks.attach,p,q,{r.qx,r.qy,r.qz,r.qw},r.scale)
+            if not ok then return end
+            ox,oy,oz=p[1],p[2],p[3]
+        end
         rx,ry,rz=PropTracks.euler_zxy(q)
     end
-    call(
+    -- Retain the engine attachment when its LOCAL transform has not changed.
+    -- Recreating a static vehicle link every script tick resets its follow state.
+    local pose_now={ox,oy,oz,rx,ry,rz}
+    local changed=st.attach_obj~=st.obj or not st.attach_pose
+    if not changed then
+        for i=1,6 do
+            local delta=pose_now[i]-st.attach_pose[i]
+            if i>3 then delta=math.atan2(math.sin(delta),math.cos(delta))end
+            if math.abs(delta)>.00001 then changed=true;break end
+        end
+    end
+    -- Native animated objects can remain logically attached while their task
+    -- writes mover translation into the retained link. Compare the actual
+    -- parent-local position, not just the requested offset or attached flag.
+    -- Static links and healthy animated links keep their existing attachment.
+    if not changed and d.root_space and d.native_anim then
+        local wx,wy,wz=coords(st.obj :: string)
+        if wx and wy and wz then
+            local measured,x,y,z=call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",ped,wx,wy,wz)
+            if measured and type(x)=="number"and type(y)=="number"and type(z)=="number"then
+                local drift=(x-ox)^2+(y-oy)^2+(z-oz)^2
+                if drift==drift and drift>.005^2 then
+                    changed=true
+                    st.follow_corrections=(st.follow_corrections or 0)+1
+                    if st.follow_corrections<=4 then
+                        vise.log(TAG..string.format("native prop local drift corrected: %s error=%.4fm",st.emote_id,math.sqrt(drift)))
+                    end
+                end
+            end
+        end
+    end
+    if not changed and prop_clock-(st.attach_checked or 0)>=.5 then
+        st.attach_checked=prop_clock
+        local checked,bound=call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",st.obj :: string,ped)
+        if checked and bound==false then changed=true end
+    end
+    if changed then
+    local attached=call(
         "ENTITY::ATTACH_ENTITY_TO_ENTITY",
         "h,h,i32,v3,v3,b,b,b,b,i32->",
         st.obj :: string,
@@ -1129,6 +1217,29 @@ local function prop_attach_now(ped: string, st: PedPropState, dx: number, dy: nu
         false,
         2
     )
+    if attached then st.attach_pose=pose_now;st.attach_obj=st.obj;st.attach_checked=prop_clock end
+    end
+    -- Native animation startup reads the object's current transform. Resolve
+    -- its parent first, rather than letting it capture the old spawn location.
+    call("ENTITY::PROCESS_ENTITY_ATTACHMENTS","h->",ped)
+    if st.def.native_anim then
+        local started=PropTracks.native.update(st,call,vise.joaat,prop_motion_clock,function(msg)vise.log(TAG..msg)end)
+        if started then
+            local checked,bound=call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",st.obj,ped)
+            if checked and bound==false then
+                local attached=call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",
+                    st.obj,ped,st.bone_idx,ox,oy,oz,rx,ry,rz,false,false,false,false,2)
+                if attached then st.attach_pose=pose_now;st.attach_obj=st.obj;st.attach_checked=prop_clock end
+            end
+        end
+    end
+    if st.reference and st.reference.prop_contact and st.root_z and prop_clock-(st.contact_sent or -10)>=.25 then
+        st.contact_sent=prop_clock
+        pcall(vise.events.emit,"vi_emotes:pose",{cmd="prop_ground",ped=hex_handle(ped),clip=st.clip,ground=tostring(st.root_z)})
+    end
+    -- Resolve the retained link against this tick's posed skeleton immediately.
+    -- Reattaching alone schedules an update and can leave moving props a frame behind.
+    call("ENTITY::PROCESS_ENTITY_ATTACHMENTS","h->",ped)
     st.last_dx = dx
     st.last_dy = dy
     st.last_yaw = yaw_deg
@@ -1142,6 +1253,7 @@ local function prop_stop(ped: string)
     for _, key in ipairs(keys) do
         local st = ped_props[key]
         ped_props[key] = nil
+        if st.def.native_anim then PropTracks.native.release(st,call) end
         if st.obj then
             prop_delete_obj(st.obj)
         elseif st.stage == "spawning" and st.spawn_at and st.model_hash then
@@ -1184,7 +1296,7 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
         if not prop_tracks_ready then return end
         local ok,source=pcall(prop_load_motion,def.motion)
         if not ok then vise.log(TAG.."prop track unavailable: "..def.motion);return end
-        ok,motion=pcall(PropTracks.decode,source)
+        ok,motion=pcall(if def.native_anim or def.motion~="vi_emotes_prop_baller" then function()return PropTracks.request(def.motion,source)end else function()return PropTracks.decode(source)end)
         if not ok then vise.log(TAG.."invalid prop track: "..def.motion);return end
     end
     local has_guest = false
@@ -1215,7 +1327,7 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
         model_i = mi or 0,
         model_name = mname,
         model_hash = mhash,
-        stage = if mhash then "spawning" else "waiting_model",
+        stage = if def.motion and not motion then "loading_motion" elseif mhash then "spawning" else "waiting_model",
         obj = nil,
         spawn_at = nil,
         spawn_t = prop_clock,
@@ -1228,13 +1340,15 @@ local function prop_start_slot(ped: string, emote, is_player: boolean, def: Prop
         last_dy = -99999.0,
         last_yaw = -99999.0,
         clip = emote.pose or emote.id,
+        move_clip = if emote.walk then emote.move_pose or ((emote.pose or emote.id).."_move") else def.move_clip,
         motion = motion,
+        motion_key = if def.motion and not motion then def.motion else nil,
     }
     if def.track_hips then
         prop_resolve_hip_bones(ped, st)
     end
     ped_props[key] = st
-    if mhash then prop_request_spawn(ped, st) end
+    if mhash and st.stage~="loading_motion" then prop_request_spawn(ped, st) end
 end
 
 local function prop_start(ped: string, emote, is_player: boolean)
@@ -1250,6 +1364,7 @@ local function prop_start(ped: string, emote, is_player: boolean)
 end
 
 local function prop_tick(step: number)
+    PropTracks.advance()
     prop_clock += step
     local paused = is_game_paused()
     if not paused then prop_motion_clock+=step end
@@ -1258,6 +1373,12 @@ local function prop_tick(step: number)
         local ped = st.ped
         if not exists(ped) then
             table.insert(dead_peds, ped)
+        elseif st.stage == "loading_motion" then
+            local motion=PropTracks.cached(st.motion_key)
+            if motion then
+                if motion.error then st.stage="failed";vise.log(TAG.."invalid prop track: "..st.motion_key)
+                else st.motion=motion;st.stage=if st.model_hash then "spawning" else "waiting_model";st.spawn_t=prop_clock end
+            end
         elseif st.stage == "waiting_model" then
             if prop_clock-(st.model_checked_at or -1)>=0.25 then
                 st.model_checked_at=prop_clock
@@ -1277,6 +1398,11 @@ local function prop_tick(step: number)
                 local found = prop_find_at(st.spawn_at, 0.45, st.model_hash, st.spawn_before)
                 if found then
                     st.obj = found
+                    if st.def.root_space then
+                        local ok,height=call("ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND","h->f32",ped)
+                        st.root_z=if ok and type(height)=="number"and height>.2 and height<3 then -height else -1.0
+                    end
+                    if st.def.scale and math.abs(st.def.scale-1)>.00001 then call("OBJECT::_SET_OBJECT_SCALE","h,f32->",found,st.def.scale) end
                     prop_held[found] = ped
                     call("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", found, false, false, false)
                     local oz = st.def.oz
@@ -1324,7 +1450,7 @@ local function prop_tick(step: number)
                     end
                 end
             else
-                if not prop_request_spawn(ped, st) and prop_clock - st.spawn_t > 3.5 then
+                if not prop_request_spawn(ped, st) and prop_clock - st.spawn_t > (if st.def.native_anim then 15 else 3.5) then
                     st.stage = "failed"
                 end
             end
@@ -1333,6 +1459,7 @@ local function prop_tick(step: number)
                 if st.obj then
                     prop_held[st.obj :: string] = nil
                     st.obj = nil
+                    st.anim_started=nil;st.anim_failed=nil;st.anim_retries=nil
                 end
                 st.tries = 0
                 prop_request_spawn(ped, st)
@@ -1341,12 +1468,12 @@ local function prop_tick(step: number)
             elseif st.def.track_hips and not paused then
                 local dx, dy, rel_yaw = prop_live_pose(ped, st)
                 local yaw = st.def.rz + rel_yaw
-                if math.abs(yaw - st.last_yaw) > 0.05
-                    or math.abs(dx - st.last_dx) > 0.002
-                    or math.abs(dy - st.last_dy) > 0.002
-                then
-                    prop_attach_now(ped, st, dx, dy, yaw)
-                end
+                prop_attach_now(ped, st, dx, dy, yaw)
+            elseif not paused then
+                -- A stable LOCAL offset still needs this tick's parent/bone
+                -- resolution and periodic detached-link recovery. The attach
+                -- cache retains healthy links without recreating them.
+                prop_attach_now(ped,st,st.last_dx,st.last_dy,st.last_yaw)
             end
         end
     end
@@ -1413,7 +1540,8 @@ local function start_on_guest(h: string, emote): (boolean, boolean)
         return true, true
     end
     prop_stop(h)
-    return start_scenario(h, emote.hash or DEFAULT_DANCE), false
+    if emote.pose then return false, false end
+    return emote.hash ~= nil and start_scenario(h, emote.hash), false
 end
 
 local function release_guest(h: string)
@@ -1439,6 +1567,17 @@ local last_sync_logged = -1
 local function yield_tick()
     if type(vise.wait) == "function" then
         vise.wait(0)
+    end
+end
+
+vx.guard_errors = 0
+function vx.guarded(what: string, fn: (...any) -> ...any, ...: any)
+    local ok, err = pcall(fn, ...)
+    if not ok then
+        vx.guard_errors += 1
+        if vx.guard_errors <= 5 or vx.guard_errors % 100 == 0 then
+            vise.log(TAG .. `{what} failed (#{vx.guard_errors}): ` .. string.sub(tostring(err), 1, 160))
+        end
     end
 end
 
@@ -1587,8 +1726,8 @@ local function enforce_guest_lock(h: string, g: GuestState)
     if g.posed then
         call("TASK::TASK_STAND_STILL", "h,i32->", h, -1)
         set_ik_enabled(h, false)
-    elseif sync_emote then
-        start_scenario(h, sync_emote.hash or DEFAULT_DANCE)
+    elseif sync_emote and not sync_emote.pose and sync_emote.hash then
+        start_scenario(h, sync_emote.hash)
     end
 end
 
@@ -1681,6 +1820,16 @@ local function watch_guests(ped: string?)
 
     local checked: { [string]: boolean } = {}
     local dropped = false
+    local done = 0
+    -- each guest costs ~15-25 native calls: yield regularly so a big crowd never runs this tick
+    -- handler past VISE's 120k-safepoint budget (an overrun stops the handler for good: no more
+    -- NPC upkeep, and Y / wheel jobs are never processed again until the script reloads)
+    local function pace()
+        done += 1
+        if done % 20 == 0 then
+            yield_tick()
+        end
+    end
 
     -- 1) Always check nearby visible guests (within 45m, up to 35 closest)
     local near_done = 0
@@ -1691,6 +1840,7 @@ local function watch_guests(ped: string?)
             if not maintain_one_guest(h, g, px, py, pz, r2, drop_r2) then
                 dropped = true
             end
+            pace()
             near_done += 1
             if near_done >= 35 then
                 break
@@ -1713,6 +1863,7 @@ local function watch_guests(ped: string?)
                 if not maintain_one_guest(h, g, px, py, pz, r2, drop_r2) then
                     dropped = true
                 end
+                pace()
             else
                 dropped = true
             end
@@ -1758,16 +1909,18 @@ local function recruit(ped: string)
     end
     guest_list = kept
 
-    -- Gather all eligible on-foot NPCs in range (skipping already-recruited guests immediately!)
+    -- Pass 1 (cheap, 1 native per ped): everyone in range, skipping already-recruited guests.
+    -- The 10+ eligibility natives run only in pass 2, lazily, for the closest candidates we actually
+    -- take. Both passes yield regularly: a 500 m / 500-ped crowd used to run this non-yielding scan
+    -- past VISE's 120k-safepoint budget, which stops the whole worker tick handler for good (NPCs
+    -- left frozen half-recruited, upkeep gone, and Y / wheel jobs never processed again).
+    local emote = sync_emote
     local scanned = all_world_peds(ped, px, py :: number, pz :: number)
     local candidates: { { h: string, d2: number } } = {}
-    for _, h in ipairs(scanned) do
+    for i, h in ipairs(scanned) do
         if h ~= ped
             and not guests[h]
             and not (injured_until[h] and sync_clock < injured_until[h])
-            and not flag("PED::IS_PED_A_PLAYER", h)
-            and flag("PED::IS_PED_HUMAN", h)
-            and can_recruit_guest(h)
         then
             local x, y, z = coords(h)
             if x then
@@ -1778,14 +1931,38 @@ local function recruit(ped: string)
                 end
             end
         end
+        if i % 80 == 0 then
+            yield_tick()
+        end
+    end
+    if sync_emote ~= emote then
+        return
     end
     table.sort(candidates, function(a, b)
         return a.d2 < b.d2
     end)
 
     local recruited_now = 0
+    local checks = 0
     local MAX_PER_PASS = 60
     for _, cand in ipairs(candidates) do
+        if sync_emote ~= emote then
+            return
+        end
+        checks += 1
+        if checks % 25 == 0 then
+            yield_tick()
+            if sync_emote ~= emote then
+                return
+            end
+        end
+        if guests[cand.h]
+            or flag("PED::IS_PED_A_PLAYER", cand.h)
+            or not flag("PED::IS_PED_HUMAN", cand.h)
+            or not can_recruit_guest(cand.h)
+        then
+            continue
+        end
         if recruited_now >= MAX_PER_PASS then
             -- More NPCs still waiting in the area: grab the next batch almost immediately
             recruit_t = math.max(recruit_t, RESCAN_INTERVAL - 0.08)
@@ -1842,6 +2019,9 @@ local function recruit(ped: string)
             }
             table.insert(guest_list, h)
             recruited_now += 1
+            if recruited_now % 12 == 0 then
+                yield_tick()
+            end
         else
             lock_guest_state(h, false, true)
         end
@@ -1928,11 +2108,58 @@ local function stop_player(ped: string?)
     ui.playing = nil
 end
 
+-- Rotation lock: while a posed emote plays the player has no task of its own, so GTA VI's on-foot
+-- player control keeps turning the character toward the camera when you look around. Stop it at the
+-- source: a scripted stand-still task replaces that control task for as long as the emote plays
+-- (movement keys are read by this script, so stopping / walking still works). It is dropped while a
+-- walking emote walks, when the setting is OFF, and with "Movement cancels emote" OFF while you move.
+-- A heading hold stays behind it as a safety net (it does nothing while the task holds).
+vx.heading_lock = nil
+vx.heading_ped = nil
+vx.rot_task_ped = nil
+
+function vx.release_rotation(clear: boolean)
+    local h = vx.rot_task_ped
+    vx.rot_task_ped = nil
+    vx.heading_lock = nil
+    if h and clear and exists(h) then
+        clear_tasks(h, false)
+    end
+end
+
+function vx.hold_rotation(ped: string, moving: boolean)
+    local moving_free = not settings.cancel_on_move and moving
+    if not settings.lock_rotation or walking or moving_free then
+        if vx.rot_task_ped then
+            vx.release_rotation(true)
+        end
+        vx.heading_lock = nil
+        return
+    end
+    if vx.rot_task_ped ~= ped then
+        call("TASK::TASK_STAND_STILL", "h,i32->", ped, -1)
+        vx.rot_task_ped = ped
+        vx.heading_lock = heading(ped)
+        vx.heading_ped = ped
+        return
+    end
+    if vx.heading_lock == nil or vx.heading_ped ~= ped then
+        vx.heading_lock = heading(ped)
+        vx.heading_ped = ped
+        return
+    end
+    local d = (heading(ped) - (vx.heading_lock :: number) + 540) % 360 - 180
+    if math.abs(d) > 1.0 then
+        call("ENTITY::SET_ENTITY_HEADING", "h,f32->", ped, vx.heading_lock)
+    end
+end
+
 local function do_play(emote, from_sync: boolean?)
     local ped = player_ped()
     if not ped then
         return
     end
+    pcall(vise.events.emit,"vi_emotes:control",{cmd="emote_start",source="vi_emotes"})
     if not can_emote(ped) then
         toast("Cannot emote right now")
         return
@@ -1947,6 +2174,10 @@ local function do_play(emote, from_sync: boolean?)
     ui.walking = false
 
     local posed = pose_usable(emote)
+    if emote.pose and not posed then
+        toast("Source animation is still loading: " .. emote.label)
+        return
+    end
     if posed then
         if not current then
             clear_tasks(ped, true)
@@ -1964,7 +2195,7 @@ local function do_play(emote, from_sync: boolean?)
             set_ik_enabled(ped, true)
             set_player_anim_lock(ped, false)
         end
-        if not start_scenario(ped, emote.hash or DEFAULT_DANCE) then
+        if not emote.hash or not start_scenario(ped, emote.hash) then
             current = nil
             ui.playing = nil
             music_stop()
@@ -2096,25 +2327,21 @@ local function do_walk(on: boolean)
     end
 end
 
--- the plugin could not pose this ped: a GTA dance instead
+-- A source pose failure must never masquerade as a different dance.
 local function do_fallback(h: string, clip: string, reason: string?)
     local ped = player_ped()
     if ped and h == ped then
         if current and current_posed and current.pose and string.sub(clip, 1, #current.pose) == current.pose then
-            current_posed = false
-            set_ik_enabled(ped, true)
-            set_player_anim_lock(ped, false)
-            if walking or walk_mbr ~= nil then
-                clear_walk(ped)
-            end
-            walking = false
-            ui.walking = false
-            start_scenario(ped, current.hash or DEFAULT_DANCE)
-            toast("Custom animation unavailable: GTA dance fallback")
+            do_stop(false)
+            toast("Source animation unavailable; playback stopped")
         end
         return
     end
     local g = guests[h]
+    if g then
+        local key = if reason and reason ~= "" then reason else "prep"
+        vx.fallback_counts[key] = (vx.fallback_counts[key] or 0) + 1
+    end
     if g and g.posed and sync_emote and g.clip == clip then
         pose_stop(h)
         g.posed = false
@@ -2127,17 +2354,19 @@ local function do_fallback(h: string, clip: string, reason: string?)
             g.frozen = false
             set_ik_enabled(h, true)
             lock_guest_state(h, true, false)
-            -- Clear TASK_STAND_STILL before starting fallback scenario so the NPC never freezes stiff
+            -- Release the standing task and retry only the requested source pose.
             clear_tasks(h, true)
-            if not start_scenario(h, sync_emote.hash or DEFAULT_DANCE) then
-                release_guest(h)
-                guests[h] = nil
-            end
         end
     end
 end
 
 local wheel_scroll = 0      -- pending mouse wheel notches from vi-emotes-pose.asi
+
+vise.events.on("vi_emotes:control",function(msg: any)
+    if type(msg)=="table"and msg.cmd=="stop_for_webs"and msg.source=="webswing"then
+        enqueue({kind="stop",everyone=false})
+    end
+end)
 
 vise.events.on("vi_emotes:pose_status", function(msg: any)
     if type(msg) ~= "table" then
@@ -2162,6 +2391,17 @@ vise.events.on("vi_emotes:pose_status", function(msg: any)
         local d = tonumber(msg.delta)
         if ui.wheel_open and d and d ~= 0 then
             wheel_scroll += math.floor(d)
+        end
+    elseif msg.cmd == "stale" and type(msg.list) == "string" then
+        for hex in string.gmatch(msg.list, "%x+") do
+            if #hex == 32 then
+                local h = string.gsub(hex, "%x%x", function(byte)
+                    return string.char(tonumber(byte, 16) :: number)
+                end)
+                if guests[h] then
+                    vx.stale_pending[h] = true
+                end
+            end
         end
     elseif msg.cmd == "peds" and type(msg.list) == "string" then
         if msg.first == "1" then
@@ -2353,6 +2593,10 @@ if MenuBridge then
         end)
         main_page:add_toggle("cancel_on_move", "Movement cancels emote", "A, S, D, SPACE stop the emote (W walks during traversal emotes).", settings.cancel_on_move, function(on)
             settings.cancel_on_move = on
+            save_settings()
+        end)
+        main_page:add_toggle("lock_rotation", "Lock rotation during emotes", "The character keeps facing the same way while you turn the camera (walking emotes turn while they walk).", settings.lock_rotation, function(on)
+            settings.lock_rotation = on
             save_settings()
         end)
         main_page:add_toggle("extra_pages", "Extra wheel pages", "Append GTA scenario dances and legacy pages at the end of the wheel.", settings.extra_pages, function(on)
@@ -2953,6 +3197,9 @@ vise.on_tick(function(dt: number)
     local processed = 0
     while #jobs > 0 do
         local job = table.remove(jobs, 1)
+        -- one failing job must never stop this worker handler (VISE retires a handler on any
+        -- runtime error, after which Y / wheel / reset would silently do nothing)
+        vx.guarded("job " .. tostring(job.kind), function()
         if job.kind == "play" then
             do_play(job.emote)
         elseif job.kind == "stop" then
@@ -2970,6 +3217,7 @@ vise.on_tick(function(dt: number)
         elseif job.kind == "music_off" then
             music_stop()
         end
+        end)
         processed += 1
         if processed % 40 == 0 and #jobs > 0 then
             yield_tick()
@@ -2982,10 +3230,84 @@ vise.on_tick(function(dt: number)
         return
     end
 
+    if vx.idle_cfg_ped and not (current and current_posed and ped == vx.idle_cfg_ped) then
+        vx.idle_cfg_restore()
+    end
+    if (vx.rot_task_ped or vx.heading_lock) and not (current and current_posed) then
+        -- emote over: drop the stand-still task (a GTA-dance emote replaced it already: keep that)
+        vx.release_rotation(current == nil)
+    end
+    if next(vx.stale_pending) ~= nil then
+        -- Diagnostics only: vi-emotes-pose re-arms stale NPC slots itself (1.0.23). Touching the
+        -- transform / unfreezing did not help (tested), and PED::FORCE_PED_AI_AND_ANIMATION_UPDATE must
+        -- NOT be used: it crashes the game on reduced-LOD peds (null anim component, write at +0xE5A).
+        local px, py, pz = nil, nil, nil
+        if ped then
+            px, py, pz = coords(ped)
+        end
+        for h in pairs(vx.stale_pending) do
+            local g = guests[h]
+            if g and g.posed then
+                vx.stale_stats.forced += 1
+                if flag("ENTITY::IS_ENTITY_ON_SCREEN", h) then
+                    vx.stale_stats.on_screen += 1
+                end
+                local gx, gy, gz = coords(h)
+                if gx and px then
+                    local dx, dy, dz = gx - px, (gy :: number) - (py :: number), (gz :: number) - (pz :: number)
+                    local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    if d < 30 then
+                        vx.stale_stats.near += 1
+                    elseif d < 100 then
+                        vx.stale_stats.mid += 1
+                    else
+                        vx.stale_stats.far += 1
+                    end
+                end
+            end
+        end
+        table.clear(vx.stale_pending)
+    end
+    if sync_on or #guest_list > 0 then
+        vx.guest_diag_t += step
+        if vx.guest_diag_t >= 5.0 then
+            vx.guest_diag_t = 0
+            local posed, gta, retry = 0, 0, 0
+            for _, gh in ipairs(guest_list) do
+                local gs = guests[gh]
+                if gs then
+                    if gs.posed then
+                        posed += 1
+                    else
+                        gta += 1
+                    end
+                    if gs.retry_pose then
+                        retry += 1
+                    end
+                end
+            end
+            local fbs = ""
+            for k, v in pairs(vx.fallback_counts) do
+                fbs ..= ` {k}={v}`
+            end
+            table.clear(vx.fallback_counts)
+            if fbs == "" then
+                fbs = " none"
+            end
+            vise.log(TAG .. `guests {#guest_list}: custom pose {posed}, gta dance {gta} (retry {retry}); fallbacks last 5 s:{fbs}`)
+            vise.log(TAG .. `frozen guests last 5 s: {vx.stale_stats.forced} (on screen {vx.stale_stats.on_screen}; <30 m {vx.stale_stats.near}, 30-100 m {vx.stale_stats.mid}, >100 m {vx.stale_stats.far})`)
+            vx.stale_stats.forced, vx.stale_stats.on_screen, vx.stale_stats.near, vx.stale_stats.mid, vx.stale_stats.far = 0, 0, 0, 0, 0
+        end
+    end
+
     if current and ped then
         current_t += step
         if current_posed then
             set_ik_enabled(ped, false)
+            vx.hold_idle_block(ped)
+            vx.idle_cfg_hold(ped)
+            local mv_fwd, mv_other = move_keys()
+            vx.hold_rotation(ped, mv_fwd or mv_other)
         end
         if current.walk and current_posed then
             tick_walk(ped, current, walking)
@@ -3012,7 +3334,7 @@ vise.on_tick(function(dt: number)
             end
         end
         if sync_emote and #guest_list > 0 then
-            watch_guests(ped)
+            vx.guarded("watch_guests", watch_guests, ped)
         end
     end
     sync_clock += step
@@ -3020,7 +3342,7 @@ vise.on_tick(function(dt: number)
     if recruit_t >= RESCAN_INTERVAL then
         recruit_t = 0
         if ped and sync_emote and (current or sync_on or #guest_list > 0) then
-            recruit(ped) -- full-area rescan: newly spawned / arrived / unbusy NPCs join in sync
+            vx.guarded("recruit", recruit, ped) -- full-area rescan: newly spawned / arrived / unbusy NPCs join in sync
         end
     end
 end)
@@ -3198,7 +3520,7 @@ end
 -- at alpha 0) so scrolling across wheel pages never decodes 8 PNGs synchronously on the render thread.
 local prewarm_list: { string } = {}
 local prewarm_idx = 1
-do
+;(function() -- own frame: keeps these temporaries out of the main chunk's 200 registers
     local seen_tex: { [string]: boolean } = {}
     local function push_tex(p: string?)
         if type(p) == "string" and p ~= "" and not seen_tex[p] then
@@ -3214,7 +3536,7 @@ do
         local region = if has_icons then ICON_ATLAS.icons[e.id] else nil
         push_tex(if region then region[1] else e.icon)
     end
-end
+end)()
 
 vise.ui.on_hud(function()
     local ok, vw, vh = pcall(vise.ui.viewport_size)

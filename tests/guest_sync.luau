@@ -16,7 +16,7 @@ local function section(first, last, result, env)
         {environment=env, injectGlobals=true, debugName="guest-regression"})()
 end
 local function environment()
-    return {guests={}, guest_list={"npc"}, sync_clock=10, RESCAN_INTERVAL=1,
+    return {vx={fallback_counts={}},guests={}, guest_list={"npc"}, sync_clock=10, RESCAN_INTERVAL=1,
         sync_emote={pose="new_clip", hash=7}, pose_usable=function() return true end,
         player_ped=function() return "player" end, exists=function() return true end,
         set_ik_enabled=function() end, clear_tasks=function() end, level_upright=function() end,
@@ -33,15 +33,41 @@ check("old clip failure cannot cancel the replacement dance", function()
     fallback("npc", "old_clip", "lost")
     assert(stops == 0 and env.guests.npc.posed)
 end)
-check("a failed current pose starts a live fallback", function()
+check("a failed source pose retries without substituting a native dance", function()
     local env = environment(); local stops, scenarios = 0, 0
     env.guests.npc = {posed=true, clip="new_clip", frozen=true}
     env.pose_stop=function() stops += 1 end
     env.start_scenario=function() scenarios += 1; return true end
     local fallback = section("local function do_fallback", "local wheel_scroll", "do_fallback", env)
     fallback("npc", "new_clip", "no_pass")
-    assert(stops == 1 and scenarios == 1 and not env.guests.npc.posed and env.guests.npc.retry_pose)
+    assert(stops == 1 and scenarios == 0 and not env.guests.npc.posed and env.guests.npc.retry_pose)
     assert(not env.guests.npc.frozen)
+end)
+check("player source failure stops rather than starting a substitute dance",function()
+    local env=environment();local stopped,scenarios=0,0
+    env.current={pose="clip"};env.current_posed=true;env.toast=function()end
+    env.do_stop=function(everyone)assert(everyone==false);stopped+=1 end
+    env.start_scenario=function()scenarios+=1 end
+    local fallback=section("local function do_fallback","local wheel_scroll","do_fallback",env)
+    fallback("player","clip","no_tracks")
+    assert(stopped==1 and scenarios==0)
+end)
+check("an unready imported source pose cannot start a player scenario",function()
+    local scenarios=0
+    local env={player_ped=function()return "player"end,can_emote=function()return true end,
+        vise={events={emit=function()end}},pose_usable=function()return false end,
+        ui={},toast=function()end,start_scenario=function()scenarios+=1 end}
+    local play=section("local function do_play","local function do_stop","do_play",env)
+    play({id="source",pose="source",label="Source"})
+    assert(scenarios==0 and env.ui.playing==nil)
+end)
+check("guest source rejection preserves intentionally selected native scenarios",function()
+    local scenarios=0
+    local env={pose_usable=function()return false end,prop_stop=function()end,
+        DEFAULT_DANCE=99,start_scenario=function(_,hash)assert(hash==7);scenarios+=1;return true end}
+    local start=section("local function start_on_guest","local function release_guest","start_on_guest",env)
+    local ok=start("npc",{pose="source",hash=7});assert(not ok and scenarios==0)
+    ok=start("npc",{hash=7});assert(ok and scenarios==1)
 end)
 check("switching releases a previous physical freeze", function()
     local env = environment(); local unfreezes = 0
